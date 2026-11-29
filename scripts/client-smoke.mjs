@@ -55,13 +55,17 @@ const ctx = {
   },
 }
 bundle.apply(ctx)
-assert(registrations.length === 2, `two slot injections, got ${registrations.length}`)
+assert(registrations.length === 3, `three slot injections, got ${registrations.length}`)
 assert(registrations[0].name === 'settings.section', 'section slot name')
 assert(registrations[0].value.options.id === 'dsh-costx0-api', 'section id')
 assert(registrations[0].value.options.order === 36, 'section order')
 assert(registrations[1].name === 'settings.onboarding', 'onboarding slot name')
 assert(registrations[1].value.options.id === 'dsh-costx0-api-welcome', 'onboarding id')
 assert(registrations[1].value.options.order === -40, 'onboarding order')
+assert(registrations[2].name === 'conversation.view', 'desk view slot name')
+assert(registrations[2].value.options.id === 'dsh-costx0-api.desk', 'desk view id')
+assert(registrations[2].value.options.order === 50, 'desk view order')
+assert(registrations[2].value.options.label === 'humAn bIng', 'desk view label')
 
 // Both lazy wrappers and components must at least build a tree without throwing.
 const section = registrations[0].value.component({ close() {}, style: {} })
@@ -72,6 +76,10 @@ const gate = registrations[1].value.component({ stepId: 'x', complete() {}, open
 assert(gate !== undefined, 'welcome gate renders')
 const gateTree = gate.type({ stepId: 'x', complete() {}, openSection() {} })
 assert(gateTree === null, 'welcome gate stays hidden before the profile read settles')
+const desk = registrations[2].value.component({ sessionId: 's1' })
+assert(desk !== undefined, 'desk view renders')
+const deskTree = desk.type(desk.props)
+assert(deskTree !== undefined, 'desk view builds')
 
 if (typeof globalThis.__DSH_IMPORT_HOOKS__ === 'undefined') {
   // Also parse the file as an ES module would not work (it is a plain script);

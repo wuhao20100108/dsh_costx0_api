@@ -1,11 +1,13 @@
 /**
  * dsh_costx0_api — browser half.
  *
- * Contributes two surfaces to the web shell:
+ * Contributes three surfaces to the web shell:
  *   1. a first-run `settings.onboarding` step ("dsh_costx0_api 已安装") whose button
  *      jumps straight into our Settings page;
  *   2. a `settings.section` page ("dsh_costx0_api") to edit the user's name and to
- *      answer pending human requests (the inbox).
+ *      answer pending human requests (the inbox);
+ *   3. a `conversation.view` tab ("humAn bIng") inside every open session, so a
+ *      request produced by that session can be answered without leaving the chat.
  *
  * All data reads the plugin's same-origin `/api/dsh-costx0-api/*` routes; no
  * typed Remote binding is involved, so the page works on every kernel line the
@@ -183,18 +185,19 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    /** The Settings page: name editor + human request inbox. */
-    function SettingsPage(props) {
-      const [profile, setProfile] = useState(undefined)
-      const [nameDraft, setNameDraft] = useState('')
-      const [saving, setSaving] = useState(false)
-      const [error, setError] = useState('')
-      const [notice, setNotice] = useState('')
+    /**
+     * Shared inbox state: polls for pending requests, keeps one draft per
+     * request, and submits answers or skips. Both the Settings page and the
+     * Conversation view use it, so the two surfaces cannot drift apart.
+     */
+    function useInbox() {
       const [inbox, setInbox] = useState([])
       const [drafts, setDrafts] = useState({})
       const [sending, setSending] = useState({})
-
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
       const countRef = useRef(0)
+
       const loadInbox = useCallback(async () => {
         try {
           const payload = await api('/inbox')
@@ -207,41 +210,20 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let alive = true
-        api('/profile')
-          .then(payload => {
-            if (!alive) return
-            setProfile(payload)
-            setNameDraft(payload?.userName ?? '')
-            if (payload?.writeError) setError(payload.writeError)
-          })
-          .catch(cause => { if (alive) setError(String(cause?.message ?? cause)) })
-        return () => { alive = false }
-      }, [])
-
-      useEffect(() => {
-        let alive = true
         const tick = () => { if (alive) void loadInbox() }
         tick()
         const timer = setInterval(tick, 1500)
         return () => { alive = false; clearInterval(timer) }
       }, [loadInbox])
 
-      const saveName = useCallback(async event => {
-        event?.preventDefault?.()
-        if (saving) return
-        setSaving(true)
-        setError('')
-        setNotice('')
-        try {
-          const payload = await post('/profile', { userName: nameDraft })
-          setProfile(current => ({ ...(current ?? {}), ...payload, configured: true }))
-          setNotice(`已确认。模型选择栏里现在是：${payload.modelName}`)
-        } catch (cause) {
-          setError(String(cause?.message ?? cause))
-        } finally {
-          setSaving(false)
-        }
-      }, [nameDraft, saving])
+      const setDraft = useCallback((id, value) => {
+        setDrafts(current => ({ ...current, [id]: value }))
+      }, [])
+
+      const settle = useCallback(id => {
+        setDrafts(current => { const next = { ...current }; delete next[id]; return next })
+        setInbox(current => current.filter(item => item.id !== id))
+      }, [])
 
       const submitAnswer = useCallback(async id => {
         const text = drafts[id] ?? ''
@@ -250,15 +232,14 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           await post('/answer', { id, text })
-          setDrafts(current => { const next = { ...current }; delete next[id]; return next })
-          setInbox(current => current.filter(item => item.id !== id))
+          settle(id)
           setNotice('答案已送达。')
         } catch (cause) {
           setError(String(cause?.message ?? cause))
         } finally {
           setSending(current => ({ ...current, [id]: false }))
         }
-      }, [drafts])
+      }, [drafts, settle])
 
       /** End the pending turn without an answer (finishes as aborted). */
       const skipAnswer = useCallback(async id => {
@@ -266,15 +247,105 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           await post('/answer', { id, cancel: true })
-          setDrafts(current => { const next = { ...current }; delete next[id]; return next })
-          setInbox(current => current.filter(item => item.id !== id))
+          settle(id)
           setNotice('已跳过这次请求。')
         } catch (cause) {
           setError(String(cause?.message ?? cause))
         } finally {
           setSending(current => ({ ...current, [id]: false }))
         }
+      }, [settle])
+
+      return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, skipAnswer }
+    }
+
+    /** Pending requests with one composer per request; shared by both surfaces. */
+    function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onSkip }) {
+      if (items.length === 0) {
+        return h('p', { style: { margin: 0, color: COLOR.secondary, fontSize: 13 } }, empty ?? '现在没有待回答的请求。')
+      }
+      return items.map(item => h('div', {
+        key: item.id,
+        style: { border: `1px solid ${COLOR.border}`, borderRadius: 10, padding: 12, marginBottom: 12 },
+      }, [
+        h('p', { key: 'meta', style: S.meta }, [
+          h('span', { key: 'purpose' }, `来源：${item.purposeName ?? PURPOSE_NAMES[item.purpose] ?? '对话'}`),
+          h('span', { key: 'effort' }, `等级：${item.effortName ?? EFFORT_NAMES[item.effort] ?? item.effort}`),
+          h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
+          Array.isArray(item.tools) && item.tools.length > 0
+            ? h('span', { key: 'tools' }, `可用工具：${item.tools.join(' / ')}（暂不支持工具调用）`)
+            : null,
+        ]),
+        h('pre', { key: 'prompt', style: S.pre }, item.prompt || '（没有文本内容）'),
+        h('textarea', {
+          key: 'answer',
+          value: drafts[item.id] ?? '',
+          rows: 4,
+          placeholder: '在这里作答，支持多行；Ctrl/Cmd+Enter 提交',
+          onChange: event => onDraft(item.id, event.target.value),
+          onKeyDown: event => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault()
+              void onSubmit(item.id)
+            }
+          },
+          style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
+        }),
+        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } }, [
+          h('button', {
+            key: 'skip',
+            type: 'button',
+            style: S.buttonGhost,
+            disabled: sending[item.id] === true,
+            onClick: () => void onSkip(item.id),
+          }, '跳过'),
+          h('button', {
+            key: 'submit',
+            type: 'button',
+            style: S.button,
+            disabled: sending[item.id] === true || (drafts[item.id] ?? '').trim() === '',
+            onClick: () => void onSubmit(item.id),
+          }, sending[item.id] === true ? '提交中…' : '提交答案'),
+        ]),
+      ]))
+    }
+
+    /** The Settings page: name editor + human request inbox. */
+    function SettingsPage(props) {
+      const [profile, setProfile] = useState(undefined)
+      const [nameDraft, setNameDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const desk = useInbox()
+
+      useEffect(() => {
+        let alive = true
+        api('/profile')
+          .then(payload => {
+            if (!alive) return
+            setProfile(payload)
+            setNameDraft(payload?.userName ?? '')
+            if (payload?.writeError) desk.setError(payload.writeError)
+          })
+          .catch(cause => { if (alive) desk.setError(String(cause?.message ?? cause)) })
+        return () => { alive = false }
       }, [])
+
+      const saveName = useCallback(async event => {
+        event?.preventDefault?.()
+        if (saving) return
+        setSaving(true)
+        desk.setError('')
+        desk.setNotice('')
+        try {
+          const payload = await post('/profile', { userName: nameDraft })
+          setProfile(current => ({ ...(current ?? {}), ...payload, configured: true }))
+          desk.setNotice(`已确认。模型选择栏里现在是：${payload.modelName}`)
+        } catch (cause) {
+          desk.setError(String(cause?.message ?? cause))
+        } finally {
+          setSaving(false)
+        }
+      }, [nameDraft, saving, desk.setError, desk.setNotice])
 
       const configured = profile?.configured === true
       const previewName = configured && profile?.modelName ? profile.modelName : `（填写姓名后出现）${MODEL_SUFFIX}`
@@ -283,6 +354,9 @@ window.__ModuleLoader__.load({
         h('h1', { key: 'title', style: S.h1 }, 'dsh_costx0_api'),
         h('p', { key: 'sub', style: S.sub },
           '一个没有参数的“模型”：调用它时，问题和上下文会被送到这里，等你亲手回答后原路返回。推理等级只是给人类的提示，真正决定答案浓度的还是你。'),
+
+        desk.error === '' ? null : h('p', { key: 'err', style: S.error }, desk.error),
+        desk.notice === '' ? null : h('p', { key: 'ok', style: S.notice }, desk.notice),
 
         h('section', { key: 'model', style: S.card }, [
           h('h2', { key: 't', style: S.cardTitle }, '模型身份'),
@@ -310,61 +384,71 @@ window.__ModuleLoader__.load({
             }),
             h('button', { key: 'b', type: 'submit', style: S.button, disabled: saving }, saving ? '保存中…' : '确认'),
           ]),
-          error === '' ? null : h('p', { key: 'err', style: S.error }, error),
-          notice === '' ? null : h('p', { key: 'ok', style: S.notice }, notice),
         ]),
 
         h('section', { key: 'inbox', style: S.card }, [
-          h('h2', { key: 't', style: S.cardTitle }, `待回答（${inbox.length}）`),
+          h('h2', { key: 't', style: S.cardTitle }, `待回答（${desk.inbox.length}）`),
           h('p', { key: 'hint', style: { margin: '0 0 12px', color: COLOR.secondary, fontSize: 13 } },
-            '当会话里调用 dsh_costx0_api 时，请求会出现在这里；回答会在原会话里以流式文本返回。'),
-          inbox.length === 0
-            ? h('p', { key: 'empty', style: { margin: 0, color: COLOR.secondary, fontSize: 13 } }, '现在没有待回答的请求。')
-            : inbox.map(item => h('div', {
-              key: item.id,
-              style: { border: `1px solid ${COLOR.border}`, borderRadius: 10, padding: 12, marginBottom: 12 },
-            }, [
-              h('p', { key: 'meta', style: S.meta }, [
-                h('span', { key: 'purpose' }, `来源：${item.purposeName ?? PURPOSE_NAMES[item.purpose] ?? '对话'}`),
-                h('span', { key: 'effort' }, `等级：${item.effortName ?? EFFORT_NAMES[item.effort] ?? item.effort}`),
-                h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
-                Array.isArray(item.tools) && item.tools.length > 0
-                  ? h('span', { key: 'tools' }, `可用工具：${item.tools.join(' / ')}（暂不支持工具调用）`)
-                  : null,
-              ]),
-              h('pre', { key: 'prompt', style: S.pre }, item.prompt || '（没有文本内容）'),
-              h('textarea', {
-                key: 'answer',
-                value: drafts[item.id] ?? '',
-                rows: 4,
-                placeholder: '在这里作答，支持多行；Ctrl/Cmd+Enter 提交',
-                onChange: event => setDrafts(current => ({ ...current, [item.id]: event.target.value })),
-                onKeyDown: event => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                    event.preventDefault()
-                    void submitAnswer(item.id)
-                  }
-                },
-                style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
-              }),
-              h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } }, [
-                h('button', {
-                  key: 'skip',
-                  type: 'button',
-                  style: S.buttonGhost,
-                  disabled: sending[item.id] === true,
-                  onClick: () => void skipAnswer(item.id),
-                }, '跳过'),
-                h('button', {
-                  key: 'submit',
-                  type: 'button',
-                  style: S.button,
-                  disabled: sending[item.id] === true || (drafts[item.id] ?? '').trim() === '',
-                  onClick: () => void submitAnswer(item.id),
-                }, sending[item.id] === true ? '提交中…' : '提交答案'),
-              ]),
-            ])),
+            '当会话里调用 dsh_costx0_api 时，请求会出现在这里；回答会在原会话里以流式文本返回。打开任意会话后，也可以直接点顶部的 humAn bIng 标签作答。'),
+          h(InboxList, {
+            items: desk.inbox,
+            drafts: desk.drafts,
+            sending: desk.sending,
+            onDraft: desk.setDraft,
+            onSubmit: desk.submitAnswer,
+            onSkip: desk.skipAnswer,
+          }),
         ]),
+      ])
+    }
+
+    /**
+     * The Conversation view tab: pending requests inline with the session, so
+     * the human can answer without switching away from the chat. The view is
+     * global (one queue), but it is only reachable while a session is open; the
+     * Settings page stays the always-available fallback.
+     */
+    function DeskView() {
+      const [profile, setProfile] = useState(undefined)
+      const desk = useInbox()
+
+      useEffect(() => {
+        let alive = true
+        api('/profile')
+          .then(payload => { if (alive) setProfile(payload) })
+          .catch(() => { /* the inbox poller still works */ })
+        return () => { alive = false }
+      }, [])
+
+      const configured = profile?.configured === true
+      const modelName = profile?.modelName || `（未填写姓名）${MODEL_SUFFIX}`
+
+      return h('div', {
+        style: {
+          height: '100%', overflow: 'auto', boxSizing: 'border-box',
+          padding: '18px 24px 40px', color: COLOR.text, fontSize: 14, lineHeight: 1.6,
+        },
+      }, [
+        h('div', { key: 'head', style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', margin: '0 0 14px' } }, [
+          h('h1', { key: 't', style: { fontSize: 17, fontWeight: 700, margin: 0 } }, 'humAn bIng'),
+          h('span', { key: 'm', style: { color: COLOR.secondary, fontSize: 13 } }, modelName),
+          h('span', { key: 'c', style: { color: COLOR.secondary, fontSize: 13 } }, `待回答 ${desk.inbox.length}`),
+        ]),
+        configured ? null : h('p', { key: 'cfg', style: { margin: '0 0 14px', color: COLOR.secondary, fontSize: 13 } },
+          '还没有填写姓名：先到 设置 → dsh_costx0_api 填个名字，模型选择栏里才会出现你的专属模型。'),
+        desk.error === '' ? null : h('p', { key: 'err', style: S.error }, desk.error),
+        desk.notice === '' ? null : h('p', { key: 'ok', style: S.notice }, desk.notice),
+        h('div', { key: 'list', style: { maxWidth: 880 } }, h(InboxList, {
+          items: desk.inbox,
+          drafts: desk.drafts,
+          sending: desk.sending,
+          empty: configured
+            ? `没有待回答的请求。把模型切到 ${modelName} 并发一句话，问题就会出现在这里。`
+            : '现在没有待回答的请求。',
+          onDraft: desk.setDraft,
+          onSubmit: desk.submitAnswer,
+          onSkip: desk.skipAnswer,
+        })),
       ])
     }
 
@@ -381,6 +465,15 @@ window.__ModuleLoader__.load({
         id: 'dsh-costx0-api-welcome',
         order: -40,
       }, props => h(WelcomeGate, props)))
+
+      // The screenshot's 对话/轨迹/审批/上下文 tab row is the `conversation.view`
+      // list slot; order 50 keeps us after the shipped views and before "…".
+      ctx.slots.inject('conversation.view', () => ctx.slots.register({
+        name: 'conversation.view',
+        id: 'dsh-costx0-api.desk',
+        order: 50,
+        label: 'humAn bIng',
+      }, props => h(DeskView, { slotsProps: props })))
     }
 
     exports.apply = apply

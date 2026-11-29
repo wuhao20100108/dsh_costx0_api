@@ -8,14 +8,15 @@
 - **设置页**：Settings 里新增 `dsh_costx0_api` 一栏，用来编辑名字、查看待回答请求。
 - **模型身份**：确认名字后，模型选择栏出现 `<你的名字>_AI(humAn bIng)`；没填名字前该 provider 不广告任何模型，不会出现在选择器里。
 - **推理等级**：模型声明 `摸鱼 / 认真 / 深思` 三档，随请求一起送进收件箱，只作为回答者的提示。
-- **回答链路**：会话调用该模型时，Host 里的 adapter 挂起这一次生成，请求进入设置页收件箱；你提交答案后，答案以流式文本（block-start → text-delta → block-end → usage → finish）返回原会话。
+- **会话内作答**：打开任意会话，顶部标签栏（对话 / 轨迹 / 审批 / …）里会多出 `humAn bIng` 一栏，点进去就能看到并回答待处理请求，不用跳去设置页。
+- **回答链路**：会话调用该模型时，Host 里的 adapter 挂起这一次生成，请求进入收件箱；你提交答案后，答案以流式文本（block-start → text-delta → block-end → usage → finish）返回原会话。等待期间 adapter 每 20 秒发一个空 delta 保活，人想多久都可以。
 
 ## 布局
 
 | 文件 | 作用 |
 | --- | --- |
 | `index.js` | Host 半身：注册 `dsh-costx0-human` provider、人类作答 adapter、`/api/dsh-costx0-api` JSON API |
-| `client.js` | Browser 半身：`settings.onboarding` 安装引导 + `settings.section` 设置页/收件箱 |
+| `client.js` | Browser 半身：`settings.onboarding` 安装引导 + `settings.section` 设置页 + `conversation.view` 的 `humAn bIng` 作答标签页 |
 | `cordis.patch.yml` | bundle patch，把 Host 半身插进 profile |
 | `locale/{zh,en}.json` | 插件卡片文案（`meta.title` / `meta.description`，`meta.detail` 指向详细文档） |
 | `detail/{zh,en}.md` | 插件详情页的长文介绍（必须是相对包根目录的 Markdown 路径） |
@@ -29,8 +30,9 @@
 
 - 只支持文本答案，暂不支持工具调用（tool-calls）回放；收件箱会列出本次请求可用的工具，但提交仍按纯文本处理。
 - 一次「agent 步骤」= 一次人工回答；多步任务会连续弹请求。
-- 标题生成、压缩、子代理等内部调用若选择该模型，也会进入收件箱，可能出现多个待回答请求排队。
-- 人类思考耗时不受模型侧超时限制（adapter 自身不发心跳），但调用方的 DSH 会话若被取消，会走 `finish { kind: 'aborted' }`。
+- 会话标题请求已在 adapter 内自动生成（取用户原话的前 10 个字），不会进收件箱；压缩（compaction）和自动审查（auto-review）仍会排队，需要人工处理。
+- 等待期间每 20 秒发一个空 delta 保活（可用 `DSH_COSTX0_API_HEARTBEAT_MS` 调整），所以人类可以慢慢想；点「跳过」或调用方取消时，本轮以 `finish { kind: 'aborted' }` 结束。
+- 收件箱是内存队列，重载插件或重启后丢失。
 
 ## 安装
 
