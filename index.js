@@ -1,0 +1,616 @@
+/**
+ * dsh_costx0_api — host half.
+ *
+ * Registers a fake "model" provider whose generations are answered by the human
+ * sitting at this machine. The adapter implements the harness' structural
+ * `LlmAdapter` contract by hand (no DSH imports): `providerInfo`, `listModels`,
+ * `resolveModel`, `stream`.
+ *
+ * Browser half (./client.js) contributes:
+ *   - a first-run `settings.onboarding` step that jumps into our Settings page;
+ *   - a `settings.section` page to edit the user's name and answer pending
+ *     requests (the "inbox").
+ *
+ * Provider/model naming: the model advertises itself as
+ * `<userName>_AI(humAn bIng)`; with no name configured the provider advertises
+ * zero models, so it stays out of the model selector until the user confirms a
+ * name.
+ *
+ * Persistence: plain JSON under `$DSH_HOME` (or `~/.dsh`), same resolution the
+ * harness home-paths helper uses.
+ *
+ * @module dsh_costx0_api
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+
+export const name = 'dsh_costx0_api'
+export const inject = ['llm']
+
+/** Stable provider route; the catalog groups by it. */
+const PROVIDER = 'dsh-costx0-human'
+/** Stable model id; the display name is dynamic. */
+const MODEL_ID = 'human'
+const MODEL_SUFFIX = '_AI(humAn bIng)'
+const API_PREFIX = '/api/dsh-costx0-api'
+const DATA_DIR = 'dsh_costx0_api'
+const MAX_NAME_LENGTH = 24
+const MAX_PROMPT_CHARS = 12_000
+
+/** While the human thinks, emit an empty delta this often to keep the
+ * harness stream watchdog from timing the turn out. */
+const HEARTBEAT_MS = Number(process.env.DSH_COSTX0_API_HEARTBEAT_MS ?? '') > 0
+  ? Number(process.env.DSH_COSTX0_API_HEARTBEAT_MS)
+  : 20_000
+
+/**
+ * Reasoning levels exposed to the composer. Each id is sent back on the request
+ * as `reasoningEffort`; the answer UI only records it, the human decides what
+ * it means for them.
+ */
+const EFFORTS = [
+  { id: 'light', name: '摸鱼', description: '意思一下，能一句说完就一句' },
+  { id: 'balanced', name: '认真', description: '正常作答，该展开就展开' },
+  { id: 'deep', name: '深思', description: '多掰扯几层，允许写长一点' },
+]
+const DEFAULT_EFFORT = 'balanced'
+
+/** Same resolution as the harness home-paths helper: `$DSH_HOME` else `~/.dsh`. */
+function resolveDshHome() {
+  const fromEnv = process.env.DSH_HOME
+  if (typeof fromEnv === 'string' && fromEnv.trim() !== '') return fromEnv.trim()
+  return path.join(os.homedir(), '.dsh')
+}
+
+/** `<name>_AI(humAn bIng)`, with a neutral fallback before a name is set. */
+function displayModelName(userName) {
+  return userName === '' ? 'dsh_costx0_api' : `${userName}${MODEL_SUFFIX}`
+}
+
+/** Strip control characters and collapse whitespace in a user-entered name. */
+function sanitizeName(raw) {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_LENGTH)
+}
+
+/** Plugin-owned durable state: only the display name for now. */
+class SettingsStore {
+  constructor() {
+    this.file = path.join(resolveDshHome(), DATA_DIR, 'settings.json')
+    this.value = { userName: '', updatedAt: null }
+    this.lastError = ''
+    this.load()
+  }
+
+  load() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'))
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        this.value = {
+          userName: typeof parsed.userName === 'string' ? sanitizeName(parsed.userName) : '',
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+        }
+      }
+    } catch {
+      // Absent on a fresh install is normal; a broken file just keeps defaults.
+      // The next save rewrites the file atomically.
+      this.lastError = ''
+    }
+  }
+
+  setUserName(raw) {
+    const userName = sanitizeName(raw)
+    if (userName === '') throw Object.assign(new Error('请先填写你的名字'), { status: 400 })
+    this.value = { userName, updatedAt: new Date().toISOString() }
+    this.save()
+    return this.value
+  }
+
+  save() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true })
+      const tmp = `${this.file}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, `${JSON.stringify(this.value, null, 2)}\n`, { mode: 0o600 })
+      fs.renameSync(tmp, this.file)
+      this.lastError = ''
+    } catch (error) {
+      this.lastError = String(error?.message ?? error)
+      throw Object.assign(new Error(`名字已生效，但写入本地文件失败：${this.lastError}`), { status: 500 })
+    }
+  }
+}
+
+/** Flatten one message's content to plain text (string or part array). */
+function textOfContent(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const pieces = []
+  for (const part of content) {
+    if (part === null || typeof part !== 'object') continue
+    if (part.type === 'text' && typeof part.text === 'string') pieces.push(part.text)
+    else if (part.type === 'tool-result' && typeof part.output === 'string') pieces.push(part.output)
+  }
+  return pieces.join('\n')
+}
+
+/**
+ * Build the human-readable prompt preview for one request. The real request
+ * carries the whole system prompt and tool list; we show the recent turns so a
+ * person can still tell what is being asked without reading 60K characters.
+ */
+function summarizePrompt(options) {
+  const messages = Array.isArray(options.messages) ? options.messages : []
+  const lines = []
+  for (const message of messages.slice(-8)) {
+    const text = textOfContent(message?.content).trim()
+    if (text === '') continue
+    lines.push(`【${message.role ?? 'user'}】${text}`)
+  }
+  const joined = lines.join('\n\n').trim()
+  return joined.length > MAX_PROMPT_CHARS ? `${joined.slice(0, MAX_PROMPT_CHARS)}\n…（已截断）` : joined
+}
+
+/** Tool names the caller offered, so the human knows a JSON call is expected. */
+function toolNamesOf(options) {
+  if (!Array.isArray(options.tools)) return []
+  return options.tools
+    .map(tool => tool?.name ?? tool?.function?.name)
+    .filter(toolName => typeof toolName === 'string' && toolName !== '')
+}
+
+function effortOf(options) {
+  const requested = options.reasoningEffort ?? options.effort
+  return EFFORTS.some(effort => effort.id === requested) ? requested : DEFAULT_EFFORT
+}
+
+function purposeLabel(purpose) {
+  switch (purpose) {
+    case 'turn':
+    case undefined:
+      return '对话'
+    case 'compaction':
+      return '上下文压缩'
+    case 'auto-review':
+      return '自动审查'
+    case 'session-title':
+      return '会话命名'
+    default:
+      return String(purpose)
+  }
+}
+
+function effortLabel(id) {
+  return EFFORTS.find(effort => effort.id === id)?.name ?? id
+}
+
+function sleep(ms) {
+  return new Promise(resolve => { setTimeout(resolve, ms) })
+}
+
+/** Rough token estimate: the human lane has no tokenizer worth pretending to have. */
+function estimateTokens(text) {
+  return Math.max(1, Math.ceil(String(text ?? '').length / 4))
+}
+
+/** Split an answer into typewriter-sized deltas. */
+function splitAnswer(text, size = 26) {
+  const pieces = []
+  const value = String(text ?? '')
+  for (let index = 0; index < value.length; index += size) pieces.push(value.slice(index, index + size))
+  return pieces
+}
+
+/**
+ * The adapter. Structural: the harness wraps plain objects, no base class import
+ * is required.
+ */
+function createAdapter({ store, pending, logger }) {
+  return {
+    providerInfo(provider) {
+      return { id: provider, name: 'dsh_costx0_api' }
+    },
+
+    /** The human lane has no transient remote faults; do not auto-retry turns. */
+    providerRetryPolicy() {
+      return {
+        mode: 'normal',
+        maxRetries: 0,
+        retryableCodes: ['TRANSPORT'],
+        initialDelayMs: 500,
+        maxDelayMs: 2000,
+        jitterRatio: 0.1,
+      }
+    },
+
+    /** Advertise the fake model only once a name has been confirmed. */
+    async listModels(provider) {
+      if (provider !== PROVIDER) return []
+      const userName = store.value.userName
+      if (userName === '') return []
+      return [{
+        provider,
+        id: MODEL_ID,
+        name: displayModelName(userName),
+        description: '由你本人在本机亲自作答的“模型”，推理等级只是给人类的提示。',
+        inputModalities: ['text'],
+      }]
+    },
+
+    async resolveModel(provider, model) {
+      const userName = store.value.userName
+      return {
+        provider,
+        id: MODEL_ID,
+        name: displayModelName(userName),
+        inputModalities: ['text'],
+        context: { contextWindow: 131_072 },
+        defaultMaxTokens: 8192,
+        reasoning: { efforts: EFFORTS.map(effort => ({ ...effort })), defaultEffort: DEFAULT_EFFORT },
+      }
+    },
+
+    /**
+     * The runtime requires this on every adapter (`dsh-llm` calls
+     * `registration.adapter.prepareCall(...)` before dispatch): it binds the
+     * exact model metadata and the stream entry point to one adapter
+     * generation. Same shape as the `LlmAdapter` base-class default.
+     */
+    async prepareCall(provider, model, signal) {
+      return {
+        model: await this.resolveModel(provider, model, signal),
+        stream: options => this.stream(options),
+      }
+    },
+
+    stream(options) {
+      return runStream(options)
+    },
+  }
+
+  /**
+   * Session titles are generated by the harness itself (purpose
+   * `session-title`) and, by default, inherit the session's route — which is
+   * this human model. They are auxiliary: answer them locally so one user
+   * message does not queue a second, noise question in the inbox.
+   */
+  async function* runTitleStream(options) {
+    const title = titleFromOptions(options)
+    const inputTokens = estimateTokens(JSON.stringify(options.messages ?? []))
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    for (const piece of splitAnswer(title, 6)) {
+      yield { type: 'text-delta', index: 0, text: piece }
+      await sleep(4)
+    }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: title } }
+    yield {
+      type: 'usage',
+      usage: { inputTokens, outputTokens: estimateTokens(title), totalTokens: inputTokens + estimateTokens(title) },
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  /** The title prompt frames the selected human messages as one JSON array. */
+  function titleFromOptions(options) {
+    const marker = 'Generate the session title from this JSON array of human messages:'
+    let text = ''
+    for (const message of Array.isArray(options.messages) ? options.messages : []) {
+      const parts = Array.isArray(message?.content) ? message.content : [{ type: 'text', text: String(message?.content ?? '') }]
+      for (const part of parts) {
+        if (part?.type === 'text' && typeof part.text === 'string') text += `${part.text}\n`
+      }
+    }
+    const markerAt = text.indexOf(marker)
+    if (markerAt >= 0) {
+      const payload = text.slice(markerAt + marker.length).trim()
+      try {
+        const rows = JSON.parse(payload)
+        if (Array.isArray(rows)) {
+          text = rows.map(row => (typeof row?.text === 'string' ? row.text : '')).filter(Boolean).join(' ')
+        }
+      } catch { /* keep the raw text as a best effort */ }
+    }
+    return titleSlice(text.replace(/\s+/gu, ' ').trim())
+  }
+
+  /** Around ten CJK characters (the provider's target) or a few words. */
+  function titleSlice(text) {
+    if (text === '') return '新会话'
+    if (!/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(text)) {
+      return text.split(/\s+/).slice(0, 6).join(' ').slice(0, 40)
+    }
+    return text.slice(0, 10)
+  }
+
+  /**
+   * One turn: wait for the human, then replay the answer as a normal text
+   * stream. Honors `options.signal`; usage is always emitted before finish.
+   *
+   * While the human is thinking we keep the harness stream alive with empty
+   * text deltas (a heartbeat); without them the stream watchdog can time the
+   * turn out after a few idle minutes.
+   */
+  async function* runStream(options) {
+    // Session titles are an auxiliary request: answer them locally instead of
+    // interrupting the human. Otherwise one user message queues two questions
+    // (the turn + the title) in the settings inbox.
+    if (options.purpose === 'session-title') {
+      yield* runTitleStream(options)
+      return
+    }
+
+    const signal = options.signal
+    const task = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      purpose: options.purpose ?? 'turn',
+      effort: effortOf(options),
+      prompt: summarizePrompt(options),
+      tools: toolNamesOf(options),
+      answer: null,
+    }
+    const controller = new AbortController()
+    const onAbort = () => controller.abort()
+    if (signal?.aborted === true) controller.abort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+
+    pending.set(task.id, task)
+    logger.info?.(`dsh_costx0_api: human request ${task.id} queued (${task.prompt.length} chars)`)
+
+    const outcome = new Promise((resolve, reject) => {
+      task.resolve = resolve
+      task.reject = reject
+      task.cancel = () => { task.cancelled = true; resolve('') }
+      if (controller.signal.aborted) {
+        reject(Object.assign(new Error('aborted'), { code: 'ABORTED' }))
+        return
+      }
+      controller.signal.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { code: 'ABORTED' }))
+      }, { once: true })
+    })
+
+    let answer = ''
+    let aborted = false
+    let opened = false
+    try {
+      while (true) {
+        const result = await Promise.race([
+          outcome.then(value => ({ kind: 'answer', value }), error => ({ kind: 'error', error })),
+          sleep(HEARTBEAT_MS).then(() => ({ kind: 'tick' })),
+        ])
+        if (result.kind === 'tick') {
+          // Any chunk resets the idle watchdog; an empty delta adds no text and
+          // is also what opens the text block for delta-only assembly.
+          yield { type: 'text-delta', index: 0, text: '' }
+          opened = true
+          continue
+        }
+        if (result.kind === 'error') {
+          if (result.error?.code === 'ABORTED' || controller.signal.aborted) {
+            aborted = true
+            break
+          }
+          throw result.error
+        }
+        answer = typeof result.value === 'string' ? result.value : ''
+        break
+      }
+    } finally {
+      pending.delete(task.id)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    if (task.cancelled === true) aborted = true
+
+    const inputTokens = estimateTokens(task.prompt)
+    const usage = output => ({
+      type: 'usage',
+      usage: { inputTokens, outputTokens: output, totalTokens: inputTokens + output },
+    })
+
+    // Aborted (caller stop or a human "skip") before an answer arrived.
+    if (aborted) {
+      if (opened) yield { type: 'block-end', index: 0, block: { type: 'text', text: '' } }
+      yield usage(0)
+      yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '请求被中止', code: 'ABORTED' } } }
+      return
+    }
+
+    if (answer.trim() === '') {
+      if (opened) yield { type: 'block-end', index: 0, block: { type: 'text', text: '' } }
+      yield usage(0)
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: '人类提交了空答案', code: 'EMPTY_RESPONSE' } } }
+      return
+    }
+
+    let emitted = ''
+    for (const piece of splitAnswer(answer)) {
+      if (controller.signal.aborted) {
+        aborted = true
+        break
+      }
+      emitted += piece
+      opened = true
+      yield { type: 'text-delta', index: 0, text: piece }
+      await sleep(8)
+    }
+    // On an abort the block closes with what the consumer actually received, so
+    // a partial turn never claims the full answer.
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: emitted } }
+
+    yield usage(estimateTokens(emitted))
+    yield aborted
+      ? { type: 'finish', reason: { kind: 'aborted', failure: { message: '请求被中止', code: 'ABORTED' } } }
+      : { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store',
+  })
+  res.end(body)
+}
+
+async function readJson(req, limit = 1 << 20) {
+  return await new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', chunk => {
+      size += chunk.length
+      if (size > limit) {
+        reject(Object.assign(new Error('请求体过大'), { status: 413 }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8')
+        resolve(text === '' ? {} : JSON.parse(text))
+      } catch {
+        reject(Object.assign(new Error('请求体不是合法 JSON'), { status: 400 }))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** The plugin's same-origin JSON API, mounted at `/api/dsh-costx0-api`. */
+function createApi({ store, pending, refreshCatalog, logger }) {
+  return async function api(req, res) {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const route = url.pathname.startsWith(API_PREFIX)
+      ? (url.pathname.slice(API_PREFIX.length) || '/')
+      : url.pathname
+    try {
+      if (req.method === 'GET' && route === '/profile') {
+        const userName = store.value.userName
+        return sendJson(res, 200, {
+          userName,
+          provider: PROVIDER,
+          modelId: MODEL_ID,
+          modelName: displayModelName(userName),
+          configured: userName !== '',
+          writeError: store.lastError,
+        })
+      }
+
+      if (req.method === 'POST' && route === '/profile') {
+        const body = await readJson(req)
+        const value = store.setUserName(body?.userName)
+        refreshCatalog()
+        return sendJson(res, 200, {
+          userName: value.userName,
+          modelName: displayModelName(value.userName),
+          configured: true,
+          updatedAt: value.updatedAt,
+        })
+      }
+
+      if (req.method === 'GET' && route === '/inbox') {
+        const items = [...pending.values()].map(task => ({
+          id: task.id,
+          createdAt: task.createdAt,
+          purpose: task.purpose,
+          purposeName: purposeLabel(task.purpose),
+          effort: task.effort,
+          effortName: effortLabel(task.effort),
+          prompt: task.prompt,
+          tools: task.tools,
+        }))
+        return sendJson(res, 200, { items })
+      }
+
+      if (req.method === 'POST' && route === '/answer') {
+        const body = await readJson(req)
+        const id = String(body?.id ?? '')
+        const task = pending.get(id)
+
+        // "Skip" from the inbox: end the pending turn as aborted instead of
+        // waiting for an answer.
+        if (body?.cancel === true) {
+          if (task === undefined) return sendJson(res, 404, { error: '该请求已结束或已过期' })
+          pending.delete(id)
+          task.cancel?.()
+          return sendJson(res, 200, { ok: true, id, cancelled: true })
+        }
+
+        const text = String(body?.text ?? '')
+        if (text.trim() === '') return sendJson(res, 400, { error: '答案不能为空' })
+        if (task === undefined) return sendJson(res, 404, { error: '该请求已结束或已过期' })
+        task.answer = text
+        task.resolve?.(text)
+        pending.delete(id)
+        return sendJson(res, 200, { ok: true, id })
+      }
+
+      if (req.method === 'GET' && route === '/meta') {
+        return sendJson(res, 200, { name, version: readVersion(), apiPrefix: API_PREFIX })
+      }
+
+      return sendJson(res, 404, { error: `未知路由：${route}` })
+    } catch (error) {
+      logger.warn?.(`dsh_costx0_api: ${req.method} ${route} failed: ${error?.message ?? error}`)
+      if (res.headersSent) {
+        res.end()
+        return
+      }
+      return sendJson(res, Number.isInteger(error?.status) ? error.status : 500, {
+        error: String(error?.message ?? error),
+      })
+    }
+  }
+}
+
+function readVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    return typeof pkg.version === 'string' ? pkg.version : '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+export function apply(ctx, config) {
+  const store = new SettingsStore()
+  const pending = new Map()
+  const adapter = createAdapter({ store, pending, logger: ctx.logger })
+
+  const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+  ctx.logger?.info?.(`dsh_costx0_api: provider "${PROVIDER}" registered (name=${store.value.userName || 'unset'})`)
+
+  /**
+   * Re-commit the route set after the display name changes. `replace` publishes
+   * `llm/adapters-updated`, which is what makes the browser model catalog and
+   * the composer's model seat reload with the new name.
+   */
+  function refreshCatalog() {
+    try {
+      registration.replace([PROVIDER])
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh_costx0_api: route refresh failed: ${error?.message ?? error}`)
+    }
+  }
+
+  ctx.inject(['webServer'], scoped => {
+    const server = scoped.webServer
+    const logger = scoped.logger ?? ctx.logger
+    const api = createApi({ store, pending, refreshCatalog, logger })
+    scoped.effect(
+      () => server.register({ kind: 'prefix', path: API_PREFIX, auth: 'required', handler: api }),
+      'dsh_costx0_api: settings API',
+    )
+    logger?.info?.(`dsh_costx0_api: API mounted at ${API_PREFIX}`)
+  })
+}

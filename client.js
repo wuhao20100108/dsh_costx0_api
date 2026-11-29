@@ -1,0 +1,391 @@
+/**
+ * dsh_costx0_api — browser half.
+ *
+ * Contributes two surfaces to the web shell:
+ *   1. a first-run `settings.onboarding` step ("dsh_costx0_api 已安装") whose button
+ *      jumps straight into our Settings page;
+ *   2. a `settings.section` page ("dsh_costx0_api") to edit the user's name and to
+ *      answer pending human requests (the inbox).
+ *
+ * All data reads the plugin's same-origin `/api/dsh-costx0-api/*` routes; no
+ * typed Remote binding is involved, so the page works on every kernel line the
+ * plugin supports. Colours come from theme variables only.
+ *
+ * Hand-written ModuleLoader bundle: no build step, and the only dependency is
+ * the `react` the shell already provides.
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh_costx0_api',
+  factory: require => {
+    const module = { exports: {} }
+    const exports = module.exports
+    const React = require('react')
+    const { createElement: h, useCallback, useEffect, useRef, useState } = React
+
+    const MODEL_SUFFIX = '_AI(humAn bIng)'
+    const SECTION_ID = 'dsh-costx0-api'
+    const EFFORT_NAMES = { light: '摸鱼', balanced: '认真', deep: '深思' }
+    const PURPOSE_NAMES = { turn: '对话', compaction: '上下文压缩', 'auto-review': '自动审查', 'session-title': '会话命名' }
+
+    /**
+     * Resolve the plugin API against the page base instead of an
+     * origin-absolute path, so a reverse-proxied sub-path deployment keeps its
+     * prefix. Falls back to the root path when `document.baseURI` is unusable.
+     */
+    const API = (() => {
+      try { return new URL('api/dsh-costx0-api', document.baseURI).pathname } catch { return '/api/dsh-costx0-api' }
+    })()
+
+    async function api(path, options) {
+      const { timeout = 8000, ...fetchOptions } = options ?? {}
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeout)
+      try {
+        const response = await fetch(`${API}${path}`, { ...fetchOptions, redirect: 'error', signal: controller.signal })
+        const text = await response.text()
+        let payload
+        try { payload = text === '' ? {} : JSON.parse(text) } catch { payload = { error: text.slice(0, 200) } }
+        if (!response.ok) throw new Error(payload?.error ?? `HTTP ${response.status}`)
+        return payload
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const post = (path, body, timeout) => api(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      ...body === undefined ? {} : { body: JSON.stringify(body) },
+      ...timeout === undefined ? {} : { timeout },
+    })
+
+    /**
+     * Best-effort desktop notification when the inbox gains a request, so a
+     * human browsing another page still notices. The inbox stays the source of
+     * truth; every failure here is ignored.
+     */
+    function notifyPending(count) {
+      try {
+        if (typeof Notification === 'undefined') return
+        if (Notification.permission === 'granted') {
+          new Notification('dsh_costx0_api 有人在等你作答', {
+            body: `当前待回答 ${count} 条`,
+            tag: 'dsh-costx0-api',
+          })
+          return
+        }
+        if (Notification.permission === 'default') void Notification.requestPermission()
+      } catch { /* notifications are optional */ }
+    }
+
+    const COLOR = {
+      text: 'var(--dsw-alias-label-primary, #1f2329)',
+      secondary: 'var(--dsw-alias-label-secondary, #6b7280)',
+      border: 'var(--dsw-alias-border-l2, rgba(0,0,0,.12))',
+      card: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      field: 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.03))',
+      accent: 'var(--dsw-alias-state-business-primary, #3b82f6)',
+    }
+
+    const S = {
+      section: { padding: '20px 24px 32px', color: COLOR.text, fontSize: 14, lineHeight: 1.6, maxWidth: 760 },
+      h1: { fontSize: 18, fontWeight: 600, margin: '0 0 4px' },
+      sub: { color: COLOR.secondary, fontSize: 13, margin: '0 0 20px' },
+      card: { border: `1px solid ${COLOR.border}`, borderRadius: 12, padding: '16px 18px', marginBottom: 16, background: COLOR.card },
+      cardTitle: { fontSize: 14, fontWeight: 600, margin: '0 0 8px' },
+      label: { display: 'block', fontSize: 13, color: COLOR.secondary, marginBottom: 6 },
+      row: { display: 'flex', gap: 8, alignItems: 'center' },
+      input: {
+        flex: 1, minWidth: 0, font: 'inherit', fontSize: 14, color: COLOR.text, background: COLOR.field,
+        border: `1px solid ${COLOR.border}`, borderRadius: 8, padding: '9px 11px', outline: 'none',
+      },
+      button: {
+        font: 'inherit', fontSize: 13, fontWeight: 600, color: '#fff', background: COLOR.accent,
+        border: '0', borderRadius: 8, padding: '9px 16px', cursor: 'pointer',
+      },
+      buttonGhost: {
+        font: 'inherit', fontSize: 13, fontWeight: 500, color: COLOR.secondary, background: 'transparent',
+        border: `1px solid ${COLOR.border}`, borderRadius: 8, padding: '9px 16px', cursor: 'pointer',
+      },
+      code: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13, background: COLOR.field, padding: '2px 6px', borderRadius: 5 },
+      error: { color: 'var(--dsw-alias-state-error-primary, #d03050)', fontSize: 13, margin: '8px 0 0' },
+      notice: { color: 'var(--dsw-alias-state-success-primary, #18a058)', fontSize: 13, margin: '8px 0 0' },
+      pre: {
+        whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0, maxHeight: 260, overflow: 'auto',
+        font: 'inherit', fontSize: 13, background: COLOR.field, borderRadius: 8, padding: 12, color: COLOR.text,
+      },
+      meta: { color: COLOR.secondary, fontSize: 12, margin: '0 0 8px', display: 'flex', gap: 10, flexWrap: 'wrap' },
+    }
+
+    /** Neutral modal surface used by the onboarding step. */
+    function Dialog({ title, children }) {
+      return h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center',
+          background: 'rgba(15, 23, 42, .45)', padding: 24,
+        },
+      }, h('div', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        style: {
+          width: 'min(520px, calc(100vw - 48px))', background: COLOR.card, color: COLOR.text,
+          borderRadius: 14, padding: '22px 24px', boxShadow: '0 20px 60px rgba(0,0,0,.28)',
+          border: `1px solid ${COLOR.border}`,
+        },
+      }, h('h2', { style: { fontSize: 16, fontWeight: 700, margin: '0 0 8px' } }, title), children))
+    }
+
+    /**
+     * First-run step. It renders nothing until the profile read settles, then
+     * completes itself when a name already exists, or shows the install dialog.
+     */
+    function WelcomeGate({ complete, openSection }) {
+      const [state, setState] = useState({ status: 'loading', configured: false })
+      const settled = useRef(false)
+
+      useEffect(() => {
+        let alive = true
+        api('/profile')
+          .then(payload => { if (alive) setState({ status: 'ready', configured: payload?.configured === true }) })
+          .catch(() => { if (alive) setState({ status: 'ready', configured: false }) })
+        return () => { alive = false }
+      }, [])
+
+      useEffect(() => {
+        if (state.status !== 'ready' || !state.configured || settled.current) return
+        settled.current = true
+        complete?.()
+      }, [state.status, state.configured, complete])
+
+      const dismiss = useCallback(() => {
+        if (settled.current) return
+        settled.current = true
+        complete?.()
+      }, [complete])
+
+      const go = useCallback(() => {
+        settled.current = true
+        complete?.()
+        openSection?.(SECTION_ID)
+      }, [complete, openSection])
+
+      if (state.status !== 'ready' || state.configured) return null
+
+      return h(Dialog, { title: 'dsh_costx0_api 已安装 🎉' }, [
+        h('p', { key: 'body', style: { color: COLOR.secondary, fontSize: 13, margin: '0 0 18px' } },
+          '这是 dsh_costx0_api 的最后一小步：先给自己起个名，模型选择栏里就会出现 ',
+          h('span', { style: S.code }, `${'{你的名字}'}${MODEL_SUFFIX}`),
+          '。之后每次调用它，都会把问题送到这台机器上，由你本人回答。'),
+        h('div', { key: 'actions', style: { display: 'flex', gap: 10, justifyContent: 'flex-end' } }, [
+          h('button', { key: 'later', type: 'button', style: S.buttonGhost, onClick: dismiss }, '稍后再说'),
+          h('button', { key: 'go', type: 'button', style: S.button, onClick: go }, '去设置填写姓名'),
+        ]),
+      ])
+    }
+
+    /** The Settings page: name editor + human request inbox. */
+    function SettingsPage(props) {
+      const [profile, setProfile] = useState(undefined)
+      const [nameDraft, setNameDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [inbox, setInbox] = useState([])
+      const [drafts, setDrafts] = useState({})
+      const [sending, setSending] = useState({})
+
+      const countRef = useRef(0)
+      const loadInbox = useCallback(async () => {
+        try {
+          const payload = await api('/inbox')
+          const items = Array.isArray(payload?.items) ? payload.items : []
+          if (items.length > countRef.current) notifyPending(items.length)
+          countRef.current = items.length
+          setInbox(items)
+        } catch { /* the poller retries */ }
+      }, [])
+
+      useEffect(() => {
+        let alive = true
+        api('/profile')
+          .then(payload => {
+            if (!alive) return
+            setProfile(payload)
+            setNameDraft(payload?.userName ?? '')
+            if (payload?.writeError) setError(payload.writeError)
+          })
+          .catch(cause => { if (alive) setError(String(cause?.message ?? cause)) })
+        return () => { alive = false }
+      }, [])
+
+      useEffect(() => {
+        let alive = true
+        const tick = () => { if (alive) void loadInbox() }
+        tick()
+        const timer = setInterval(tick, 1500)
+        return () => { alive = false; clearInterval(timer) }
+      }, [loadInbox])
+
+      const saveName = useCallback(async event => {
+        event?.preventDefault?.()
+        if (saving) return
+        setSaving(true)
+        setError('')
+        setNotice('')
+        try {
+          const payload = await post('/profile', { userName: nameDraft })
+          setProfile(current => ({ ...(current ?? {}), ...payload, configured: true }))
+          setNotice(`已确认。模型选择栏里现在是：${payload.modelName}`)
+        } catch (cause) {
+          setError(String(cause?.message ?? cause))
+        } finally {
+          setSaving(false)
+        }
+      }, [nameDraft, saving])
+
+      const submitAnswer = useCallback(async id => {
+        const text = drafts[id] ?? ''
+        if (text.trim() === '') return
+        setSending(current => ({ ...current, [id]: true }))
+        setError('')
+        try {
+          await post('/answer', { id, text })
+          setDrafts(current => { const next = { ...current }; delete next[id]; return next })
+          setInbox(current => current.filter(item => item.id !== id))
+          setNotice('答案已送达。')
+        } catch (cause) {
+          setError(String(cause?.message ?? cause))
+        } finally {
+          setSending(current => ({ ...current, [id]: false }))
+        }
+      }, [drafts])
+
+      /** End the pending turn without an answer (finishes as aborted). */
+      const skipAnswer = useCallback(async id => {
+        setSending(current => ({ ...current, [id]: true }))
+        setError('')
+        try {
+          await post('/answer', { id, cancel: true })
+          setDrafts(current => { const next = { ...current }; delete next[id]; return next })
+          setInbox(current => current.filter(item => item.id !== id))
+          setNotice('已跳过这次请求。')
+        } catch (cause) {
+          setError(String(cause?.message ?? cause))
+        } finally {
+          setSending(current => ({ ...current, [id]: false }))
+        }
+      }, [])
+
+      const configured = profile?.configured === true
+      const previewName = configured && profile?.modelName ? profile.modelName : `（填写姓名后出现）${MODEL_SUFFIX}`
+
+      return h('div', { style: S.section, ...props?.style }, [
+        h('h1', { key: 'title', style: S.h1 }, 'dsh_costx0_api'),
+        h('p', { key: 'sub', style: S.sub },
+          '一个没有参数的“模型”：调用它时，问题和上下文会被送到这里，等你亲手回答后原路返回。推理等级只是给人类的提示，真正决定答案浓度的还是你。'),
+
+        h('section', { key: 'model', style: S.card }, [
+          h('h2', { key: 't', style: S.cardTitle }, '模型身份'),
+          h('p', { key: 'p', style: { margin: '0 0 10px' } },
+            '模型选择栏中的名字：', h('span', { style: S.code }, previewName)),
+          h('h2', { key: 'e', style: S.cardTitle }, '推理等级'),
+          h('p', { key: 'ep', style: { margin: 0, color: COLOR.secondary, fontSize: 13 } },
+            '在选择器里可选 ', h('span', { style: S.code }, '摸鱼 / 认真 / 深思'),
+            ' 三档；它只会随请求一起送进下方收件箱，作为你回答时的提示。'),
+        ]),
+
+        h('form', { key: 'name', style: S.card, onSubmit: saveName }, [
+          h('h2', { key: 't', style: S.cardTitle }, '你的名字'),
+          h('label', { key: 'l', style: S.label, htmlFor: 'dsh-costx0-name' }, '用于生成模型名（最多 24 个字符）'),
+          h('div', { key: 'r', style: S.row }, [
+            h('input', {
+              key: 'i',
+              id: 'dsh-costx0-name',
+              type: 'text',
+              value: nameDraft,
+              maxLength: 24,
+              placeholder: '比如：小王',
+              onChange: event => setNameDraft(event.target.value),
+              style: S.input,
+            }),
+            h('button', { key: 'b', type: 'submit', style: S.button, disabled: saving }, saving ? '保存中…' : '确认'),
+          ]),
+          error === '' ? null : h('p', { key: 'err', style: S.error }, error),
+          notice === '' ? null : h('p', { key: 'ok', style: S.notice }, notice),
+        ]),
+
+        h('section', { key: 'inbox', style: S.card }, [
+          h('h2', { key: 't', style: S.cardTitle }, `待回答（${inbox.length}）`),
+          h('p', { key: 'hint', style: { margin: '0 0 12px', color: COLOR.secondary, fontSize: 13 } },
+            '当会话里调用 dsh_costx0_api 时，请求会出现在这里；回答会在原会话里以流式文本返回。'),
+          inbox.length === 0
+            ? h('p', { key: 'empty', style: { margin: 0, color: COLOR.secondary, fontSize: 13 } }, '现在没有待回答的请求。')
+            : inbox.map(item => h('div', {
+              key: item.id,
+              style: { border: `1px solid ${COLOR.border}`, borderRadius: 10, padding: 12, marginBottom: 12 },
+            }, [
+              h('p', { key: 'meta', style: S.meta }, [
+                h('span', { key: 'purpose' }, `来源：${item.purposeName ?? PURPOSE_NAMES[item.purpose] ?? '对话'}`),
+                h('span', { key: 'effort' }, `等级：${item.effortName ?? EFFORT_NAMES[item.effort] ?? item.effort}`),
+                h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
+                Array.isArray(item.tools) && item.tools.length > 0
+                  ? h('span', { key: 'tools' }, `可用工具：${item.tools.join(' / ')}（暂不支持工具调用）`)
+                  : null,
+              ]),
+              h('pre', { key: 'prompt', style: S.pre }, item.prompt || '（没有文本内容）'),
+              h('textarea', {
+                key: 'answer',
+                value: drafts[item.id] ?? '',
+                rows: 4,
+                placeholder: '在这里作答，支持多行；Ctrl/Cmd+Enter 提交',
+                onChange: event => setDrafts(current => ({ ...current, [item.id]: event.target.value })),
+                onKeyDown: event => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                    event.preventDefault()
+                    void submitAnswer(item.id)
+                  }
+                },
+                style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
+              }),
+              h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } }, [
+                h('button', {
+                  key: 'skip',
+                  type: 'button',
+                  style: S.buttonGhost,
+                  disabled: sending[item.id] === true,
+                  onClick: () => void skipAnswer(item.id),
+                }, '跳过'),
+                h('button', {
+                  key: 'submit',
+                  type: 'button',
+                  style: S.button,
+                  disabled: sending[item.id] === true || (drafts[item.id] ?? '').trim() === '',
+                  onClick: () => void submitAnswer(item.id),
+                }, sending[item.id] === true ? '提交中…' : '提交答案'),
+              ]),
+            ])),
+        ]),
+      ])
+    }
+
+    function apply(ctx) {
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: SECTION_ID,
+        order: 36,
+        label: 'dsh_costx0_api',
+      }, props => h(SettingsPage, props)))
+
+      ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+        name: 'settings.onboarding',
+        id: 'dsh-costx0-api-welcome',
+        order: -40,
+      }, props => h(WelcomeGate, props)))
+    }
+
+    exports.apply = apply
+    exports.inject = ['slots']
+    exports.name = 'dsh_costx0_api'
+    return module.exports
+  },
+})
