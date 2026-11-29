@@ -66,6 +66,8 @@ assert(registrations[2].name === 'conversation.view', 'desk view slot name')
 assert(registrations[2].value.options.id === 'dsh-costx0-api.desk', 'desk view id')
 assert(registrations[2].value.options.order === 50, 'desk view order')
 assert(registrations[2].value.options.label === 'humAn bIng', 'desk view label')
+assert(typeof registrations[2].value.options.inject === 'function', 'desk view inject')
+assert(registrations[2].value.options.inject('s1').sessionId === 's1', 'desk view injects sessionId')
 
 // Both lazy wrappers and components must at least build a tree without throwing.
 const section = registrations[0].value.component({ close() {}, style: {} })

@@ -310,6 +310,101 @@ window.__ModuleLoader__.load({
       ]))
     }
 
+    /**
+     * Top strip of the Desk view: shows the current session title and lets the
+     * human rename the conversation. Renaming appends a `session/title` event
+     * with the `user` source, so it also pins the title and future turns stop
+     * auto-regenerating it.
+     */
+    function RenameBar({ ctx, sessionId }) {
+      const [title, setTitle] = useState('')
+      const [draft, setDraft] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [note, setNote] = useState('')
+      const edited = useRef(false)
+
+      useEffect(() => {
+        if (sessionId === undefined || ctx === undefined || typeof ctx.get !== 'function') return
+        const sessions = ctx.get('sessions')
+        const binding = sessions && typeof sessions.binding === 'function' ? sessions.binding(sessionId) : undefined
+        const face = binding && binding.session && binding.session.projections
+          ? binding.session.projections.faceOf('title')
+          : undefined
+        if (face === undefined) return
+        const read = () => {
+          const value = face.getSnapshot()
+          // The logged `title` projection's client view is the title string
+          // itself (nullable before the first title event).
+          const next = typeof value === 'string' ? value : value && typeof value.title === 'string' ? value.title : ''
+          setTitle(next)
+          if (!edited.current) setDraft(next)
+        }
+        read()
+        return face.subscribe(read)
+      }, [ctx, sessionId])
+
+      const save = async () => {
+        const next = draft.trim()
+        if (next === '' || busy || sessionId === undefined) return
+        const sessions = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+        if (!sessions || typeof sessions.using !== 'function') {
+          setNote('会话服务还没就绪，稍后再试')
+          return
+        }
+        if (typeof sessions.binding === 'function' && sessions.binding(sessionId) === undefined) {
+          setNote('会话还没准备好，稍后再试')
+          return
+        }
+        setBusy(true)
+        setNote('')
+        try {
+          const result = await sessions.using(sessionId, { source: 'humAnBIng' }, ref => ref.binding.session.rename(next))
+          if (!result || result.ok !== true) {
+            throw new Error(result && result.error ? result.error.message : '重命名失败')
+          }
+          edited.current = false
+          setTitle(result.value.title)
+          setDraft(result.value.title)
+          setNote(`已重命名为「${result.value.title}」`)
+        } catch (err) {
+          setNote(String((err && err.message) || err))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+          margin: '0 0 14px', padding: '10px 12px', borderRadius: 10,
+          border: `1px solid ${COLOR.border}`, background: COLOR.card,
+        },
+      }, [
+        h('span', { key: 'l', style: { fontSize: 12, color: COLOR.secondary, flex: 'none' } }, '对话名'),
+        h('input', {
+          key: 'i',
+          value: draft,
+          placeholder: title === '' ? '给这个对话起个名字' : title,
+          onChange: event => { edited.current = true; setDraft(event.target.value); setNote('') },
+          onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault?.(); void save() } },
+          style: { ...S.input, flex: '1 1 220px', minWidth: 160, padding: '6px 10px', fontSize: 13 },
+        }),
+        h('button', {
+          key: 'b', type: 'button', onClick: () => void save(), disabled: busy,
+          style: { ...S.buttonGhost, padding: '6px 14px', opacity: busy ? 0.6 : 1 },
+        }, busy ? '保存中…' : '重命名'),
+        note === '' ? null : h('span', {
+          key: 'n',
+          style: {
+            fontSize: 12,
+            color: note.startsWith('已')
+              ? 'var(--dsw-alias-state-success-primary, #18a058)'
+              : 'var(--dsw-alias-state-error-primary, #d03050)',
+          },
+        }, note),
+      ])
+    }
+
     /** The Settings page: name editor + human request inbox. */
     function SettingsPage(props) {
       const [profile, setProfile] = useState(undefined)
@@ -408,7 +503,8 @@ window.__ModuleLoader__.load({
      * global (one queue), but it is only reachable while a session is open; the
      * Settings page stays the always-available fallback.
      */
-    function DeskView() {
+    function DeskView({ slotsProps, ctx }) {
+      const sessionId = slotsProps && slotsProps.sessionId
       const [profile, setProfile] = useState(undefined)
       const desk = useInbox()
 
@@ -429,6 +525,7 @@ window.__ModuleLoader__.load({
           padding: '18px 24px 40px', color: COLOR.text, fontSize: 14, lineHeight: 1.6,
         },
       }, [
+        sessionId === undefined ? null : h(RenameBar, { key: 'rename', ctx, sessionId }),
         h('div', { key: 'head', style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', margin: '0 0 14px' } }, [
           h('h1', { key: 't', style: { fontSize: 17, fontWeight: 700, margin: 0 } }, 'humAn bIng'),
           h('span', { key: 'm', style: { color: COLOR.secondary, fontSize: 13 } }, modelName),
@@ -468,12 +565,15 @@ window.__ModuleLoader__.load({
 
       // The screenshot's 对话/轨迹/审批/上下文 tab row is the `conversation.view`
       // list slot; order 50 keeps us after the shipped views and before "…".
+      // `inject` forwards the owner's sessionId so the rename strip can act on
+      // the conversation currently in front of the human.
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
         id: 'dsh-costx0-api.desk',
         order: 50,
         label: 'humAn bIng',
-      }, props => h(DeskView, { slotsProps: props })))
+        inject: sessionId => ({ sessionId }),
+      }, props => h(DeskView, { slotsProps: props, ctx })))
     }
 
     exports.apply = apply
