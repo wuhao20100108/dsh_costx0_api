@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh_costx0_api",
-    "description": "在 DeepSeek Harness 里添加一个由本机用户亲自作答的“模型”：填好名字后，模型选择栏出现 <你的名字>_AI(humAn being)，支持摸鱼 / 认真 / 深思三档推理等级。",
+    "description": "在 DeepSeek Harness 里添加一个由本机用户亲自作答的“模型”：填好名字后，模型选择栏出现 <你的名字>_AI(human being)，支持摸鱼 / 认真 / 深思三档推理等级。",
     "detail": "detail/zh.md"
   }
 }

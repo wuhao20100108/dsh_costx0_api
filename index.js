@@ -12,7 +12,7 @@
  *     requests (the "inbox").
  *
  * Provider/model naming: the model advertises itself as
- * `<userName>_AI(humAn being)`; with no name configured the provider advertises
+ * `<userName>_AI(human being)`; with no name configured the provider advertises
  * zero models, so it stays out of the model selector until the user confirms a
  * name.
  *
@@ -35,7 +35,7 @@ export const inject = ['llm']
 const PROVIDER = 'dsh-costx0-human'
 /** Stable model id; the display name is dynamic. */
 const MODEL_ID = 'human'
-const MODEL_SUFFIX = '_AI(humAn being)'
+const MODEL_SUFFIX = '_AI(human being)'
 const API_PREFIX = '/api/dsh-costx0-api'
 const DATA_DIR = 'dsh_costx0_api'
 const MAX_NAME_LENGTH = 24
@@ -66,7 +66,7 @@ function resolveDshHome() {
   return path.join(os.homedir(), '.dsh')
 }
 
-/** `<name>_AI(humAn being)`, with a neutral fallback before a name is set. */
+/** `<name>_AI(human being)`, with a neutral fallback before a name is set. */
 function displayModelName(userName) {
   return userName === '' ? 'dsh_costx0_api' : `${userName}${MODEL_SUFFIX}`
 }

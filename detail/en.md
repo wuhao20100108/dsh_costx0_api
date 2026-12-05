@@ -5,7 +5,7 @@ Adds a model to DeepSeek Harness that is answered by **you**. No API key, no tok
 ## How it works
 
 1. After installation, Harness shows a one-time onboarding prompt that takes you straight to **Settings → dsh_costx0_api**.
-2. Set a name there, and the model picker gains `<your-name>_AI(humAn being)`.
+2. Set a name there, and the model picker gains `<your-name>_AI(human being)`.
 3. Pick it in a session and send a message. The Host adapter suspends that generation and drops the request into the Settings page inbox.
 4. Open the inbox and write the answer yourself. On submit it streams back to the session as text (`block-start → text-delta → block-end → usage → finish`) and the model call completes.
 
@@ -13,7 +13,7 @@ Nothing leaves this machine between the call and your answer.
 
 ## Model name and reasoning levels
 
-- The model is always `<name>_AI(humAn being)`: the name is yours, the `_AI(humAn being)` suffix is the fixed joke.
+- The model is always `<name>_AI(human being)`: the name is yours, the `_AI(human being)` suffix is the fixed joke.
 - Three reasoning levels: **Slack / Serious / Deep** (摸鱼 / 认真 / 深思 in Chinese). They do not change any parameters; they are forwarded with the request as a hint for how much effort to spend.
 - Before a name is set, the provider advertises no models, so it never appears in the picker.
 
