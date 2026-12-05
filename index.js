@@ -26,6 +26,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { promptSegments, summarizePrompt, textOfContent } from './segments.js'
 
 export const name = 'dsh_costx0_api'
 export const inject = ['llm']
@@ -127,35 +128,6 @@ class SettingsStore {
 }
 
 /** Flatten one message's content to plain text (string or part array). */
-function textOfContent(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const pieces = []
-  for (const part of content) {
-    if (part === null || typeof part !== 'object') continue
-    if (part.type === 'text' && typeof part.text === 'string') pieces.push(part.text)
-    else if (part.type === 'tool-result' && typeof part.output === 'string') pieces.push(part.output)
-  }
-  return pieces.join('\n')
-}
-
-/**
- * Build the human-readable prompt preview for one request. The real request
- * carries the whole system prompt and tool list; we show the recent turns so a
- * person can still tell what is being asked without reading 60K characters.
- */
-function summarizePrompt(options) {
-  const messages = Array.isArray(options.messages) ? options.messages : []
-  const lines = []
-  for (const message of messages.slice(-8)) {
-    const text = textOfContent(message?.content).trim()
-    if (text === '') continue
-    lines.push(`【${message.role ?? 'user'}】${text}`)
-  }
-  const joined = lines.join('\n\n').trim()
-  return joined.length > MAX_PROMPT_CHARS ? `${joined.slice(0, MAX_PROMPT_CHARS)}\n…（已截断）` : joined
-}
-
 /** Tool names the caller offered, so the human knows a JSON call is expected. */
 function toolNamesOf(options) {
   if (!Array.isArray(options.tools)) return []
@@ -350,7 +322,8 @@ function createAdapter({ store, pending, logger }) {
       createdAt: new Date().toISOString(),
       purpose: options.purpose ?? 'turn',
       effort: effortOf(options),
-      prompt: summarizePrompt(options),
+      prompt: summarizePrompt(options, MAX_PROMPT_CHARS),
+      segments: promptSegments(options, MAX_PROMPT_CHARS),
       tools: toolNamesOf(options),
       answer: null,
     }
@@ -527,6 +500,7 @@ function createApi({ store, pending, refreshCatalog, logger }) {
           effort: task.effort,
           effortName: effortLabel(task.effort),
           prompt: task.prompt,
+          segments: task.segments,
           tools: task.tools,
         }))
         return sendJson(res, 200, { items })

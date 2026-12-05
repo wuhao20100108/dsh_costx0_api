@@ -115,6 +115,15 @@ assert(task.tools.includes('read_file'), 'tools listed')
 assert(task.prompt.includes('帮我写一句欢迎语'), 'prompt preview')
 assert(task.prompt.includes('You are a helpful assistant.'), 'system prompt preview')
 
+// Structured preview: system sections + turns, with the newest turn marked.
+assert(Array.isArray(task.segments) && task.segments.length >= 2, 'structured segments included')
+const segmentKinds = task.segments.map(segment => segment.kind)
+assert(segmentKinds.includes('system'), 'system segment present')
+assert(segmentKinds.includes('user'), 'user segment present')
+assert(task.segments.filter(segment => segment.newest === true).length === 1, 'exactly one current-turn segment')
+assert(task.segments[task.segments.length - 1].newest === true, 'newest message marked')
+assert(task.segments[task.segments.length - 1].text.includes('帮我写一句欢迎语'), 'newest segment carries the question')
+
 const answer = '欢迎语：今天也要好好写代码呀。\n第二行。'
 const submitted = await call('POST', '/answer', { id: task.id, text: answer })
 assert(submitted.status === 200, 'answer accepted')

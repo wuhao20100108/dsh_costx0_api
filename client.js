@@ -259,6 +259,110 @@ window.__ModuleLoader__.load({
       return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, skipAnswer }
     }
 
+    /** Colour coding for the structured request preview (one hue per source). */
+    const SEGMENT_TONE = {
+      system: { bar: '#7f9bb8', chip: '#54779c' },
+      tools: { bar: '#9a7bd6', chip: '#6f4fb8' },
+      rules: { bar: '#d28a5a', chip: '#a35f30' },
+      flow: { bar: '#64b5a6', chip: '#357c6d' },
+      format: { bar: '#6fa8dc', chip: '#3f78ac' },
+      example: { bar: '#9aa5b1', chip: '#67727e' },
+      user: { bar: '#6fbf73', chip: '#357b3a' },
+      assistant: { bar: '#a0a7b4', chip: '#5f6672' },
+      'tool-result': { bar: '#d4a94f', chip: '#8a6410' },
+    }
+
+    /** One coloured, collapsible request segment (system section or a message). */
+    function SegmentBlock({ segment, muted, defaultOpen }) {
+      const [open, setOpen] = useState(Boolean(defaultOpen))
+      const tone = SEGMENT_TONE[segment.kind] ?? SEGMENT_TONE.system
+      const monospace = segment.kind === 'tools' || segment.kind === 'tool-result'
+      const lines = String(segment.text).split('\n').length
+      return h('div', {
+        style: {
+          borderLeft: `4px solid ${tone.bar}`,
+          borderRadius: 6,
+          background: muted ? 'transparent' : 'rgba(255,255,255,.02)',
+          margin: '0 0 8px',
+          opacity: muted ? 0.72 : 1,
+        },
+      }, [
+        h('button', {
+          key: 'head',
+          type: 'button',
+          onClick: () => setOpen(current => !current),
+          style: {
+            display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '6px 10px',
+            background: 'transparent', border: 0, cursor: 'pointer', font: 'inherit', textAlign: 'left',
+            color: COLOR.text,
+          },
+        }, [
+          h('span', { key: 'chevron', style: { color: COLOR.secondary, fontSize: 11, width: 10 } }, open ? '▾' : '▸'),
+          h('span', {
+            key: 'chip',
+            style: {
+              fontSize: 12, fontWeight: 600, color: tone.chip, border: `1px solid ${tone.bar}`,
+              borderRadius: 999, padding: '1px 8px', background: 'transparent', whiteSpace: 'nowrap',
+            },
+          }, segment.label ?? '内容'),
+          h('span', { key: 'size', style: { color: COLOR.secondary, fontSize: 11, marginLeft: 'auto', whiteSpace: 'nowrap' } }, `${lines} 行 · ${String(segment.text).length} 字`),
+        ]),
+        open
+          ? h('pre', {
+              key: 'body',
+              style: {
+                ...S.pre, margin: 0, padding: '8px 12px 10px', maxHeight: 320, borderRadius: 0,
+                background: 'transparent',
+                fontFamily: monospace ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : 'inherit',
+                fontSize: monospace ? 12 : 13,
+                color: muted ? COLOR.secondary : COLOR.text,
+              },
+            }, segment.text)
+          : null,
+      ])
+    }
+
+    /**
+     * Structured request preview: history folded behind a toggle, the message
+     * that carries the current question highlighted as "本轮新消息".
+     */
+    function PromptView({ item }) {
+      const [showHistory, setShowHistory] = useState(false)
+      const segments = Array.isArray(item.segments) && item.segments.length > 0 ? item.segments : null
+      if (segments === null) {
+        return h('pre', { style: S.pre }, item.prompt || '（没有文本内容）')
+      }
+      const history = segments.filter(segment => segment.newest !== true)
+      const fresh = segments.filter(segment => segment.newest === true)
+      return h('div', { style: { margin: '6px 0 2px' } }, [
+        history.length > 0
+          ? h('button', {
+              key: 'history-toggle',
+              type: 'button',
+              onClick: () => setShowHistory(current => !current),
+              style: {
+                font: 'inherit', fontSize: 12, color: COLOR.secondary, background: 'transparent',
+                border: `1px dashed ${COLOR.border}`, borderRadius: 8, padding: '4px 10px',
+                cursor: 'pointer', marginBottom: 8,
+              },
+            }, `${showHistory ? '收起' : '展开'}历史消息（${history.length} 段）`)
+          : null,
+        showHistory
+          ? h('div', { key: 'history' }, history.map((segment, index) => h(SegmentBlock, { key: `h${index}`, segment, muted: true, defaultOpen: false })))
+          : null,
+        fresh.length > 0
+          ? h('div', { key: 'fresh' }, [
+              h('div', {
+                key: 'badge',
+                style: { fontSize: 11, fontWeight: 700, color: '#3f8f45', margin: '2px 0 6px', letterSpacing: '.04em' },
+              }, '本轮新消息'),
+              fresh.map((segment, index) => h(SegmentBlock, { key: `n${index}`, segment, muted: false, defaultOpen: true })),
+            ])
+          : null,
+        segments.length === 0 ? h('pre', { style: S.pre }, item.prompt || '（没有文本内容）') : null,
+      ])
+    }
+
     /** Pending requests with one composer per request; shared by both surfaces. */
     function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onSkip }) {
       if (items.length === 0) {
@@ -276,7 +380,7 @@ window.__ModuleLoader__.load({
             ? h('span', { key: 'tools' }, `可用工具：${item.tools.join(' / ')}（暂不支持工具调用）`)
             : null,
         ]),
-        h('pre', { key: 'prompt', style: S.pre }, item.prompt || '（没有文本内容）'),
+        h(PromptView, { key: 'prompt', item }),
         h('textarea', {
           key: 'answer',
           value: drafts[item.id] ?? '',
