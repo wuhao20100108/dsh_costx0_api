@@ -1,6 +1,6 @@
 {
   "name": "dsh_costx0_api",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "type": "module",
   "description": "dsh_costx0_api：在 DeepSeek Harness 里添加一个由本机用户亲自作答的“模型”，模型名为 <你的名字>_AI(humAn beIng)。",

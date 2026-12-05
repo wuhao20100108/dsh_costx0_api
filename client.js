@@ -729,17 +729,31 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    // The composer belongs to the conversation shell, not to this view, so the
-    // only supported way to hide it is a package-owned stylesheet: whenever the
-    // desk is mounted, `:has()` removes the chat input from the bottom bar.
-    const DESK_CSS = 'body:has([data-dsh-costx0-desk]) [data-composer-seat]{display:none!important}'
+    // The composer belongs to the conversation shell, not to this view. The
+    // proven pattern (as in dsh-context) is a package-owned <style> element plus
+    // a guard on the conversation scroll area that contains the composer seat.
+    const DESK_CSS = [
+      '[data-conversation-scroll]:has([data-dsh-costx0-desk]) > [data-composer-seat]{display:none!important}',
+      '[data-conversation-scroll]:has([data-dsh-costx0-desk]) > [data-width-handle]{display:none!important}',
+    ].join('\n')
+    const DESK_CSS_ID = 'dsh_costx0_api/desk.css'
+
+    function injectDeskStyle() {
+      if (typeof document === 'undefined' || document.head === undefined || document.head === null) {
+        return () => {}
+      }
+      const found = document.querySelector(`style[data-plugin-css=${JSON.stringify(DESK_CSS_ID)}]`)
+      if (found !== null) return () => {}
+      const element = document.createElement('style')
+      element.dataset.plugin = 'dsh_costx0_api'
+      element.dataset.pluginCss = DESK_CSS_ID
+      element.textContent = DESK_CSS
+      document.head.appendChild(element)
+      return () => { element.remove() }
+    }
 
     function apply(ctx) {
-      let stylesheet
-      try { stylesheet = require('styles') } catch { stylesheet = undefined }
-      if (stylesheet !== undefined && stylesheet !== null && typeof stylesheet.insert === 'function') {
-        ctx.effect(() => stylesheet.insert(DESK_CSS), 'dsh_costx0_api: hide the chat composer in the desk view')
-      }
+      ctx.effect(() => injectDeskStyle(), 'dsh_costx0_api: hide the chat composer in the desk view')
 
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',

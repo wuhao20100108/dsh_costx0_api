@@ -20,15 +20,13 @@ const React = {
 }
 
 let bundle
-const stylesheets = []
-const styles = { insert(css) { stylesheets.push(css); return () => {} } }
+const styleElements = []
 const window = {
   __ModuleLoader__: {
     load({ id, factory }) {
       assert(id === 'dsh_costx0_api', `bundle id ${id}`)
       bundle = factory(name => {
         if (name === 'react') return React
-        if (name === 'styles') return styles
         throw new Error(`unexpected require(${name})`)
       })
     },
@@ -36,7 +34,12 @@ const window = {
 }
 const context = vm.createContext({
   window,
-  document: { baseURI: 'http://127.0.0.1:59120/' },
+  document: {
+    baseURI: 'http://127.0.0.1:59120/',
+    head: { appendChild: element => { styleElements.push(element) } },
+    querySelector: () => null,
+    createElement: tag => ({ tag, dataset: {}, textContent: '', remove() {} }),
+  },
   URL,
   URLSearchParams,
   AbortController,
