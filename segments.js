@@ -85,9 +85,13 @@ const RUNTIME_SCAFFOLD_PREFIXES = [
   'Elapsed since the preceding user message',
 ]
 
+/** Harness-injected <system-reminder> blocks (skill catalogs, guidance). */
+const SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/giu
+
 /** Remove per-turn runtime scaffolding lines (time samples, timezone notes). */
 export function stripRuntimeScaffold(text) {
-  const lines = String(text ?? '').split('\n')
+  const withoutReminders = String(text ?? '').replace(SYSTEM_REMINDER, '')
+  const lines = withoutReminders.split('\n')
   const kept = lines.filter(line => {
     const trimmed = line.trim()
     return !RUNTIME_SCAFFOLD_PREFIXES.some(prefix => trimmed.startsWith(prefix))
@@ -111,10 +115,17 @@ export function promptSegments(options, maxPromptChars = 24_000) {
     return slice
   }
   const cleaned = messages.map(message => stripRuntimeScaffold(textOfContent(message?.content).trim()))
-  // The newest real message carries the question; runtime scaffolding never does.
+  // The newest real message carries the question; runtime scaffolding and
+  // harness reminders never do. Prefer the latest user message, falling back
+  // to the latest non-empty message (e.g. a tool result in an agent loop).
   let lastReal = -1
   for (let index = cleaned.length - 1; index >= 0; index -= 1) {
-    if (cleaned[index] !== '') { lastReal = index; break }
+    if (cleaned[index] !== '' && messages[index]?.role === 'user') { lastReal = index; break }
+  }
+  if (lastReal < 0) {
+    for (let index = cleaned.length - 1; index >= 0; index -= 1) {
+      if (cleaned[index] !== '') { lastReal = index; break }
+    }
   }
   messages.forEach((message, index) => {
     const role = message?.role ?? 'user'
