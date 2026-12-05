@@ -22,6 +22,13 @@ let apiHandler
 let replaced = 0
 const ctx = {
   logger: { info() {}, warn() {}, error() {} },
+  get(service) {
+    if (service === 'agents') return { get: id => ({ id }) }
+    if (service === 'subagents') {
+      return { namesOf: agent => ({ self: agent.id === 's-main' ? 'lead' : 'lead/helper' }) }
+    }
+    return undefined
+  },
   llm: {
     registerAdapter(providers, candidate) {
       assert(JSON.stringify(providers) === JSON.stringify(['dsh-costx0-human']), 'provider route')
@@ -83,6 +90,7 @@ assert(empty.status === 400, 'empty name rejected')
 const options = {
   provider: 'dsh-costx0-human',
   model: 'human',
+  sessionId: 's-main',
   reasoningEffort: 'deep',
   messages: [
     { role: 'system', content: 'You are a helpful assistant.' },
@@ -111,6 +119,10 @@ assert(inbox.body.items.length === 1, 'one pending request')
 const task = inbox.body.items[0]
 assert(task.effort === 'deep' && task.effortName === '深思', 'effort carried into inbox')
 assert(task.purpose === 'turn' && task.purposeName === '对话', 'purpose label carried into inbox')
+assert(task.sessionId === 's-main', 'session id carried into inbox')
+assert(task.step === 1, 'first turn is step 1')
+assert(task.sessionLabel === 'lead' && task.isSubagent === false, 'root session is not a subagent')
+assert(task.hiddenMessages === 0, 'short history hides no messages')
 assert(task.tools.includes('read_file'), 'tools listed')
 assert(task.prompt.includes('帮我写一句欢迎语'), 'prompt preview')
 assert(task.prompt.includes('You are a helpful assistant.'), 'system prompt preview')
@@ -166,6 +178,29 @@ const titleText = titleChunks.filter(chunk => chunk.type === 'text-delta').map(c
 assert(titleText === '这个是问题', `title derived from the human message, got: ${titleText}`)
 assert(titleChunks.at(-1).reason.kind === 'stop', 'title finish stop')
 assert(titleChunks.some(chunk => chunk.type === 'usage'), 'title usage emitted')
+
+// 3d. A subagent request carries its session path so the desk can label it.
+const childOptions = {
+  ...options,
+  sessionId: 's-child',
+  messages: [
+    { role: 'system', content: 'You are a helpful assistant.' },
+    { role: 'user', content: [{ type: 'text', text: '子代理的问题' }] },
+  ],
+}
+const childChunks = []
+const childTurn = (async () => {
+  for await (const chunk of adapter.stream(childOptions)) childChunks.push(chunk)
+})()
+await new Promise(resolve => setTimeout(resolve, 100))
+const childInbox = await call('GET', '/inbox')
+assert(childInbox.body.items.length === 1, 'subagent request queued')
+assert(childInbox.body.items[0].sessionLabel === 'lead/helper', 'subagent path labelled')
+assert(childInbox.body.items[0].isSubagent === true, 'subagent flag set')
+const childAnswer = await call('POST', '/answer', { id: childInbox.body.items[0].id, text: '子代理答案' })
+assert(childAnswer.status === 200, 'subagent answer accepted')
+await childTurn
+assert(childChunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('') === '子代理答案', 'subagent answer streams back')
 
 // 4. Aborting the caller finishes as aborted instead of hanging.
 const controller = new AbortController()

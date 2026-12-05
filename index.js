@@ -183,6 +183,19 @@ function splitAnswer(text, size = 26) {
  * is required.
  */
 function createAdapter({ store, pending, logger }) {
+  // Per-session turn counter, so the inbox can say which step of the
+  // conversation a request belongs to (step 1 is the first user message).
+  const sessionSteps = new Map()
+  function stepFor(sessionId, purpose) {
+    if (!sessionId) return 0
+    if (purpose === 'turn') {
+      const next = (sessionSteps.get(sessionId) ?? 0) + 1
+      sessionSteps.set(sessionId, next)
+      return next
+    }
+    return sessionSteps.get(sessionId) ?? 0
+  }
+
   return {
     providerInfo(provider) {
       return { id: provider, name: 'dsh_costx0_api' }
@@ -322,13 +335,17 @@ function createAdapter({ store, pending, logger }) {
     }
 
     const signal = options.signal
+    const purpose = options.purpose ?? 'turn'
     const task = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
-      purpose: options.purpose ?? 'turn',
+      sessionId: options.sessionId ?? '',
+      step: stepFor(options.sessionId, purpose),
+      purpose,
       effort: effortOf(options),
       prompt: summarizePrompt(options, MAX_PROMPT_CHARS),
       segments: promptSegments(options, MAX_PROMPT_CHARS),
+      hiddenMessages: Math.max(0, (Array.isArray(options.messages) ? options.messages.length : 0) - 8),
       tools: toolNamesOf(options),
       answer: null,
     }
@@ -465,7 +482,7 @@ async function readJson(req, limit = 1 << 20) {
 }
 
 /** The plugin's same-origin JSON API, mounted at `/api/dsh-costx0-api`. */
-function createApi({ store, pending, refreshCatalog, logger }) {
+function createApi({ store, pending, refreshCatalog, labelOfSession, logger }) {
   return async function api(req, res) {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const route = url.pathname.startsWith(API_PREFIX)
@@ -497,17 +514,25 @@ function createApi({ store, pending, refreshCatalog, logger }) {
       }
 
       if (req.method === 'GET' && route === '/inbox') {
-        const items = [...pending.values()].map(task => ({
-          id: task.id,
-          createdAt: task.createdAt,
-          purpose: task.purpose,
-          purposeName: purposeLabel(task.purpose),
-          effort: task.effort,
-          effortName: effortLabel(task.effort),
-          prompt: task.prompt,
-          segments: task.segments,
-          tools: task.tools,
-        }))
+        const items = [...pending.values()].map(task => {
+          const sessionLabel = labelOfSession(task.sessionId)
+          return {
+            id: task.id,
+            createdAt: task.createdAt,
+            purpose: task.purpose,
+            purposeName: purposeLabel(task.purpose),
+            sessionId: task.sessionId || '',
+            step: task.step ?? 0,
+            sessionLabel,
+            isSubagent: sessionLabel.includes('/'),
+            effort: task.effort,
+            effortName: effortLabel(task.effort),
+            prompt: task.prompt,
+            segments: task.segments,
+            hiddenMessages: task.hiddenMessages ?? 0,
+            tools: task.tools,
+          }
+        })
         return sendJson(res, 200, { items })
       }
 
@@ -582,10 +607,28 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * Best-effort model-facing name of a session's agent ("lead" for the root,
+   * "lead/agent-1" for a subagent). Unknown or disposed sessions yield ''.
+   */
+  function labelOfSession(sessionId) {
+    if (!sessionId) return ''
+    try {
+      const agents = ctx.get('agents')
+      const subagents = ctx.get('subagents')
+      if (agents === undefined || subagents === undefined) return ''
+      const agent = agents.get(sessionId)
+      if (agent === undefined) return ''
+      return subagents.namesOf(agent)?.self ?? ''
+    } catch {
+      return ''
+    }
+  }
+
   ctx.inject(['webServer'], scoped => {
     const server = scoped.webServer
     const logger = scoped.logger ?? ctx.logger
-    const api = createApi({ store, pending, refreshCatalog, logger })
+    const api = createApi({ store, pending, refreshCatalog, labelOfSession, logger })
     scoped.effect(
       () => server.register({ kind: 'prefix', path: API_PREFIX, auth: 'required', handler: api }),
       'dsh_costx0_api: settings API',

@@ -424,6 +424,22 @@ window.__ModuleLoader__.load({
       }, [
         h('p', { key: 'meta', style: S.meta }, [
           h('span', { key: 'purpose' }, `来源：${item.purposeName ?? PURPOSE_NAMES[item.purpose] ?? '对话'}`),
+          item.step > 0 ? h('span', { key: 'step' }, `第 ${item.step} 步`) : null,
+          item.isSubagent
+            ? h('span', {
+                key: 'sub',
+                style: {
+                  padding: '0 6px', borderRadius: 4, fontSize: 11,
+                  color: '#9a7bd6', background: '#9a7bd61a', border: '1px solid #9a7bd666',
+                },
+              }, `子代理 · ${String(item.sessionLabel ?? '').split('/').pop() || '未知'}`)
+            : null,
+          item.hiddenMessages > 0
+            ? h('span', {
+                key: 'hidden',
+                style: { fontSize: 11, color: '#8a8f98' },
+              }, `已省略 ${item.hiddenMessages} 条更早消息`)
+            : null,
           h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
         ]),
         h(ToolsRow, { key: 'tools', tools: item.tools }),
@@ -696,6 +712,9 @@ window.__ModuleLoader__.load({
 
       const configured = profile?.configured === true
       const modelName = profile?.modelName || `（未填写姓名）${MODEL_SUFFIX}`
+      // This view speaks for one conversation: show its own requests plus
+      // subagent requests (labelled), so delegated work cannot get stuck here.
+      const mine = desk.inbox.filter(item => item.isSubagent || !item.sessionId || item.sessionId === sessionId)
 
       return h('div', {
         'data-dsh-costx0-desk': '1',
@@ -709,14 +728,14 @@ window.__ModuleLoader__.load({
         h('div', { key: 'head', style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', margin: '0 0 14px' } }, [
           h('h1', { key: 't', style: { fontSize: 17, fontWeight: 700, margin: 0 } }, 'humAn beIng'),
           h('span', { key: 'm', style: { color: COLOR.secondary, fontSize: 13 } }, modelName),
-          h('span', { key: 'c', style: { color: COLOR.secondary, fontSize: 13 } }, `待回答 ${desk.inbox.length}`),
+          h('span', { key: 'c', style: { color: COLOR.secondary, fontSize: 13 } }, `待回答 ${mine.length}`),
         ]),
         configured ? null : h('p', { key: 'cfg', style: { margin: '0 0 14px', color: COLOR.secondary, fontSize: 13 } },
           '还没有填写姓名：先到 设置 → dsh_costx0_api 填个名字，模型选择栏里才会出现你的专属模型。'),
         desk.error === '' ? null : h('p', { key: 'err', style: S.error }, desk.error),
         desk.notice === '' ? null : h('p', { key: 'ok', style: S.notice }, desk.notice),
         h('div', { key: 'list', style: { maxWidth: 880 } }, h(InboxList, {
-          items: desk.inbox,
+          items: mine,
           drafts: desk.drafts,
           sending: desk.sending,
           empty: configured
