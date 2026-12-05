@@ -77,6 +77,24 @@ function splitSystemSections(text) {
   return sections.filter(section => section.text.trim() !== '')
 }
 
+/** Runtime metadata the harness appends as user-role messages; not content. */
+const RUNTIME_SCAFFOLD_PREFIXES = [
+  'Time sampled while preparing',
+  'Browser time zone for this request',
+  'Elapsed since the preceding model-visible message',
+  'Elapsed since the preceding user message',
+]
+
+/** Remove per-turn runtime scaffolding lines (time samples, timezone notes). */
+export function stripRuntimeScaffold(text) {
+  const lines = String(text ?? '').split('\n')
+  const kept = lines.filter(line => {
+    const trimmed = line.trim()
+    return !RUNTIME_SCAFFOLD_PREFIXES.some(prefix => trimmed.startsWith(prefix))
+  })
+  return kept.join('\n').trim()
+}
+
 /**
  * Structured preview of one request: system prompt split into sections, then
  * the conversation turns. `newest` marks the message that carries the current
@@ -92,11 +110,17 @@ export function promptSegments(options, maxPromptChars = 24_000) {
     budget -= slice.length
     return slice
   }
+  const cleaned = messages.map(message => stripRuntimeScaffold(textOfContent(message?.content).trim()))
+  // The newest real message carries the question; runtime scaffolding never does.
+  let lastReal = -1
+  for (let index = cleaned.length - 1; index >= 0; index -= 1) {
+    if (cleaned[index] !== '') { lastReal = index; break }
+  }
   messages.forEach((message, index) => {
     const role = message?.role ?? 'user'
-    const text = textOfContent(message?.content).trim()
+    const text = cleaned[index]
     if (text === '') return
-    const newest = index === messages.length - 1
+    const newest = index === lastReal
     if (role === 'system') {
       for (const section of splitSystemSections(text)) {
         const chunk = take(section.text.trim())

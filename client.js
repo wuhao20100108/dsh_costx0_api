@@ -6,7 +6,7 @@
  *      jumps straight into our Settings page;
  *   2. a `settings.section` page ("dsh_costx0_api") to edit the user's name and to
  *      answer pending human requests (the inbox);
- *   3. a `conversation.view` tab ("humAn bIng") inside every open session, so a
+ *   3. a `conversation.view` tab ("humAn being") inside every open session, so a
  *      request produced by that session can be answered without leaving the chat.
  *
  * All data reads the plugin's same-origin `/api/dsh-costx0-api/*` routes; no
@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { createElement: h, useCallback, useEffect, useRef, useState } = React
 
-    const MODEL_SUFFIX = '_AI(humAn bIng)'
+    const MODEL_SUFFIX = '_AI(humAn being)'
     const SECTION_ID = 'dsh-costx0-api'
     const EFFORT_NAMES = { light: '摸鱼', balanced: '认真', deep: '深思' }
     const PURPOSE_NAMES = { turn: '对话', compaction: '上下文压缩', 'auto-review': '自动审查', 'session-title': '会话命名' }
@@ -381,6 +381,10 @@ window.__ModuleLoader__.load({
             : null,
         ]),
         h(PromptView, { key: 'prompt', item }),
+        h('p', {
+          key: 'answer-label',
+          style: { margin: '12px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, color: COLOR.secondary },
+        }, '你的回答'),
         h('textarea', {
           key: 'answer',
           value: drafts[item.id] ?? '',
@@ -395,14 +399,14 @@ window.__ModuleLoader__.load({
           },
           style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
         }),
-        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } }, [
+        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } }, [
           h('button', {
             key: 'skip',
             type: 'button',
-            style: S.buttonGhost,
+            style: { ...S.buttonGhost, opacity: 0.75, padding: '4px 10px', fontSize: 12 },
             disabled: sending[item.id] === true,
             onClick: () => void onSkip(item.id),
-          }, '跳过'),
+          }, '跳过本条'),
           h('button', {
             key: 'submit',
             type: 'button',
@@ -425,6 +429,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState(false)
       const [note, setNote] = useState('')
+      const [open, setOpen] = useState(false)
       const edited = useRef(false)
 
       useEffect(() => {
@@ -462,7 +467,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setNote('')
         try {
-          const result = await sessions.using(sessionId, { source: 'humAnBIng' }, ref => ref.binding.session.rename(next))
+          const result = await sessions.using(sessionId, { source: 'humAnBeing' }, ref => ref.binding.session.rename(next))
           if (!result || result.ok !== true) {
             throw new Error(result && result.error ? result.error.message : '重命名失败')
           }
@@ -475,6 +480,22 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
+      }
+
+      if (!open) {
+        return h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 8, margin: '0 0 10px' },
+        }, [
+          h('span', { key: 'l', style: { fontSize: 12, color: COLOR.secondary, flex: 'none' } }, '对话名'),
+          h('span', {
+            key: 't',
+            style: { fontSize: 12, color: COLOR.text, flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+          }, title === '' ? '未命名' : title),
+          h('button', {
+            key: 'o', type: 'button', onClick: () => { setOpen(true); setNote('') },
+            style: { ...S.buttonGhost, padding: '3px 10px', fontSize: 12, flex: 'none' },
+          }, '改名'),
+        ])
       }
 
       return h('div', {
@@ -497,6 +518,11 @@ window.__ModuleLoader__.load({
           key: 'b', type: 'button', onClick: () => void save(), disabled: busy,
           style: { ...S.buttonGhost, padding: '6px 14px', opacity: busy ? 0.6 : 1 },
         }, busy ? '保存中…' : '重命名'),
+        h('button', {
+          key: 'c', type: 'button', disabled: busy,
+          onClick: () => { setOpen(false); setDraft(title); setNote(''); edited.current = false },
+          style: { ...S.buttonGhost, padding: '6px 12px', border: 'none' },
+        }, '取消'),
         note === '' ? null : h('span', {
           key: 'n',
           style: {
@@ -588,7 +614,7 @@ window.__ModuleLoader__.load({
         h('section', { key: 'inbox', style: S.card }, [
           h('h2', { key: 't', style: S.cardTitle }, `待回答（${desk.inbox.length}）`),
           h('p', { key: 'hint', style: { margin: '0 0 12px', color: COLOR.secondary, fontSize: 13 } },
-            '当会话里调用 dsh_costx0_api 时，请求会出现在这里；回答会在原会话里以流式文本返回。打开任意会话后，也可以直接点顶部的 humAn bIng 标签作答。'),
+            '当会话里调用 dsh_costx0_api 时，请求会出现在这里；回答会在原会话里以流式文本返回。打开任意会话后，也可以直接点顶部的 humAn being 标签作答。'),
           h(InboxList, {
             items: desk.inbox,
             drafts: desk.drafts,
@@ -631,7 +657,7 @@ window.__ModuleLoader__.load({
       }, [
         sessionId === undefined ? null : h(RenameBar, { key: 'rename', ctx, sessionId }),
         h('div', { key: 'head', style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', margin: '0 0 14px' } }, [
-          h('h1', { key: 't', style: { fontSize: 17, fontWeight: 700, margin: 0 } }, 'humAn bIng'),
+          h('h1', { key: 't', style: { fontSize: 17, fontWeight: 700, margin: 0 } }, 'humAn being'),
           h('span', { key: 'm', style: { color: COLOR.secondary, fontSize: 13 } }, modelName),
           h('span', { key: 'c', style: { color: COLOR.secondary, fontSize: 13 } }, `待回答 ${desk.inbox.length}`),
         ]),
@@ -675,7 +701,7 @@ window.__ModuleLoader__.load({
         name: 'conversation.view',
         id: 'dsh-costx0-api.desk',
         order: 50,
-        label: 'humAn bIng',
+        label: 'humAn being',
         inject: sessionId => ({ sessionId }),
       }, props => h(DeskView, { slotsProps: props, ctx })))
     }

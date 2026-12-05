@@ -62,14 +62,14 @@ const call = async (method, route, body) => {
 
 let saved = await call('POST', '/profile', { userName: '  小 王  ' })
 assert(saved.status === 200 && saved.body.userName === '小 王', `name sanitized: ${JSON.stringify(saved.body)}`)
-assert(saved.body.modelName === '小 王_AI(humAn bIng)', 'model name shape')
+assert(saved.body.modelName === '小 王_AI(humAn being)', 'model name shape')
 assert(replaced === 1, 'catalog refreshed after save')
 
 const profile = await call('GET', '/profile')
 assert(profile.body.configured === true, 'profile configured')
 
 const models = await adapter.listModels('dsh-costx0-human')
-assert(models.length === 1 && models[0].name === '小 王_AI(humAn bIng)', 'model advertised after save')
+assert(models.length === 1 && models[0].name === '小 王_AI(humAn being)', 'model advertised after save')
 
 const resolved = await adapter.resolveModel('dsh-costx0-human', 'human')
 assert(resolved.reasoning.efforts.length === 3, 'three efforts')
@@ -96,7 +96,7 @@ const options = {
 assert(typeof adapter.prepareCall === 'function', 'adapter exposes prepareCall (runtime entry point)')
 const prepared = await adapter.prepareCall('dsh-costx0-human', 'human')
 assert(prepared.model?.id === 'human', 'prepareCall binds model info')
-assert(prepared.model?.name === '小 王_AI(humAn bIng)', 'prepareCall model name')
+assert(prepared.model?.name === '小 王_AI(humAn being)', 'prepareCall model name')
 assert(typeof prepared.stream === 'function', 'prepareCall returns a stream entry point')
 
 const chunks = []

@@ -12,7 +12,7 @@
  *     requests (the "inbox").
  *
  * Provider/model naming: the model advertises itself as
- * `<userName>_AI(humAn bIng)`; with no name configured the provider advertises
+ * `<userName>_AI(humAn being)`; with no name configured the provider advertises
  * zero models, so it stays out of the model selector until the user confirms a
  * name.
  *
@@ -26,7 +26,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { promptSegments, summarizePrompt, textOfContent } from './segments.js'
+import { promptSegments, stripRuntimeScaffold, summarizePrompt, textOfContent } from './segments.js'
 
 export const name = 'dsh_costx0_api'
 export const inject = ['llm']
@@ -35,7 +35,7 @@ export const inject = ['llm']
 const PROVIDER = 'dsh-costx0-human'
 /** Stable model id; the display name is dynamic. */
 const MODEL_ID = 'human'
-const MODEL_SUFFIX = '_AI(humAn bIng)'
+const MODEL_SUFFIX = '_AI(humAn being)'
 const API_PREFIX = '/api/dsh-costx0-api'
 const DATA_DIR = 'dsh_costx0_api'
 const MAX_NAME_LENGTH = 24
@@ -66,7 +66,7 @@ function resolveDshHome() {
   return path.join(os.homedir(), '.dsh')
 }
 
-/** `<name>_AI(humAn bIng)`, with a neutral fallback before a name is set. */
+/** `<name>_AI(humAn being)`, with a neutral fallback before a name is set. */
 function displayModelName(userName) {
   return userName === '' ? 'dsh_costx0_api' : `${userName}${MODEL_SUFFIX}`
 }
@@ -283,11 +283,16 @@ function createAdapter({ store, pending, logger }) {
       try {
         const rows = JSON.parse(payload)
         if (Array.isArray(rows)) {
-          text = rows.map(row => (typeof row?.text === 'string' ? row.text : '')).filter(Boolean).join(' ')
+          // Prefer the latest real human message; runtime scaffolding (time
+          // samples, timezone notes) must never become the conversation title.
+          const texts = rows
+            .map(row => (typeof row?.text === 'string' ? stripRuntimeScaffold(row.text) : ''))
+            .filter(entry => entry !== '')
+          text = texts.length > 0 ? texts[texts.length - 1] : ''
         }
       } catch { /* keep the raw text as a best effort */ }
     }
-    return titleSlice(text.replace(/\s+/gu, ' ').trim())
+    return titleSlice(stripRuntimeScaffold(text).replace(/\s+/gu, ' ').trim())
   }
 
   /** Around ten CJK characters (the provider's target) or a few words. */

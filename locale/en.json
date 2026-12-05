@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh_costx0_api",
-    "description": "Adds a model to DeepSeek Harness that is answered by the person at this machine. After you set a name, the model picker offers <your-name>_AI(humAn bIng) with three reasoning levels.",
+    "description": "Adds a model to DeepSeek Harness that is answered by the person at this machine. After you set a name, the model picker offers <your-name>_AI(humAn being) with three reasoning levels.",
     "detail": "detail/en.md"
   }
 }

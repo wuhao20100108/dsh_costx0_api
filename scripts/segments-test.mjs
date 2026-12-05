@@ -30,6 +30,7 @@ const segments = promptSegments({
     { role: 'assistant', content: '第一轮回答' },
     { role: 'tool', content: [{ type: 'tool-result', output: '{"ok":true}' }] },
     { role: 'user', content: '第二轮问题' },
+    { role: 'user', content: 'Time sampled while preparing turn 1, step 1: 2026-12-05T16:07:10+08:00[Asia/Shanghai]\nBrowser time zone for this request: Asia/Shanghai.\nElapsed since the preceding model-visible message: unavailable.' },
   ],
 }, 1_000_000)
 
