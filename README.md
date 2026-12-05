@@ -6,9 +6,9 @@
 
 - **安装引导**：插件装好后，设置弹窗会提示你进入设置填写名字。
 - **设置页**：Settings 里新增 `dsh_costx0_api` 一栏，用来编辑名字、查看待回答请求。
-- **模型身份**：确认名字后，模型选择栏出现 `<你的名字>_AI(human being)`；没填名字前该 provider 不广告任何模型，不会出现在选择器里。
+- **模型身份**：确认名字后，模型选择栏出现 `<你的名字>_AI(humAn beIng)`；没填名字前该 provider 不广告任何模型，不会出现在选择器里。
 - **推理等级**：模型声明 `摸鱼 / 认真 / 深思` 三档，随请求一起送进收件箱，只作为回答者的提示。
-- **会话内作答**：打开任意会话，顶部标签栏（对话 / 轨迹 / 审批 / …）里会多出 `human being` 一栏，点进去就能看到并回答待处理请求，不用跳去设置页；标签页最上方还有一行「对话名」，可以直接给当前对话重命名（重命名会写入 `session/title` 事件并钉住标题）。
+- **会话内作答**：打开任意会话，顶部标签栏（对话 / 轨迹 / 审批 / …）里会多出 `humAn beIng` 一栏，点进去就能看到并回答待处理请求，不用跳去设置页；标签页最上方还有一行「对话名」，可以直接给当前对话重命名（重命名会写入 `session/title` 事件并钉住标题）。
 - **请求染色的阅读视图**：作答台把请求拆成结构化段落——系统提示词按小节分成「系统指令 / 工具定义 / 规则约束 / 工作流程 / 输出格式 / 示例」，会话按「用户消息 / 助手消息 / 工具结果」分块；每段有颜色、标签和行数字数，可单独折叠。历史消息默认收起（`展开历史消息（N 段）`），只把**本轮新消息**高亮显示，避免在一长串历史里找问题。
 - **回答链路**：会话调用该模型时，Host 里的 adapter 挂起这一次生成，请求进入收件箱；你提交答案后，答案以流式文本（block-start → text-delta → block-end → usage → finish）返回原会话。等待期间 adapter 每 20 秒发一个空 delta 保活，人想多久都可以。
 
@@ -18,7 +18,7 @@
 | --- | --- |
 | `index.js` | Host 半身：注册 `dsh-costx0-human` provider、人类作答 adapter、`/api/dsh-costx0-api` JSON API |
 | `segments.js` | 共享：把 `messages` 拆成可染色的结构化段落（系统小节分类 + 本轮标记） |
-| `client.js` | Browser 半身：`settings.onboarding` 安装引导 + `settings.section` 设置页 + `conversation.view` 的 `human being` 作答标签页 |
+| `client.js` | Browser 半身：`settings.onboarding` 安装引导 + `settings.section` 设置页 + `conversation.view` 的 `humAn beIng` 作答标签页 |
 | `cordis.patch.yml` | bundle patch，把 Host 半身插进 profile |
 | `locale/{zh,en}.json` | 插件卡片文案（`meta.title` / `meta.description`，`meta.detail` 指向详细文档） |
 | `detail/{zh,en}.md` | 插件详情页的长文介绍（必须是相对包根目录的 Markdown 路径） |
