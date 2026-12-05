@@ -370,17 +370,44 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /** Tools of the request, folded into a single line until someone expands it. */
+    function ToolsRow({ tools }) {
+      const [open, setOpen] = useState(false)
+      const list = Array.isArray(tools) ? tools : []
+      if (list.length === 0) return null
+      return h('div', { style: { margin: '4px 0 2px' } }, [
+        h('button', {
+          key: 'toggle',
+          type: 'button',
+          onClick: () => setOpen(current => !current),
+          style: {
+            font: 'inherit', fontSize: 12, color: COLOR.secondary, background: 'transparent',
+            border: `1px dashed ${COLOR.border}`, borderRadius: 8, padding: '3px 10px', cursor: 'pointer',
+          },
+        }, `可用工具（${list.length} 个）${open ? '收起' : '展开'}`),
+        open
+          ? h('div', {
+              key: 'body',
+              style: {
+                marginTop: 6, padding: '8px 10px', borderRadius: 8, background: COLOR.field,
+                fontSize: 12, color: COLOR.secondary, lineHeight: 1.7, wordBreak: 'break-word',
+              },
+            }, [list.join(' / '), '（暂不支持工具调用）'])
+          : null,
+      ])
+    }
+
     /** Prominent banner above the request: which reasoning level the turn uses. */
     function EffortBanner({ item }) {
       const tone = EFFORT_TONE[item.effort] ?? EFFORT_TONE.balanced
       const name = item.effortName ?? EFFORT_NAMES[item.effort] ?? item.effort ?? '认真'
       return h('div', {
         style: {
-          display: 'flex', alignItems: 'baseline', gap: 8, margin: '10px 0 0', padding: '7px 11px',
+          display: 'flex', alignItems: 'baseline', gap: 8, margin: '0 0 10px', padding: '7px 11px',
           borderRadius: 8, background: tone.bg, border: `1px solid ${tone.fg}33`, color: tone.fg,
         },
       }, [
-        h('span', { key: 'l', style: { fontSize: 11, fontWeight: 700, letterSpacing: '.06em', opacity: 0.85 } }, '本次作答等级'),
+        h('span', { key: 'l', style: { fontSize: 11, fontWeight: 700, letterSpacing: '.06em', opacity: 0.85 } }, '本轮推理强度'),
         h('strong', { key: 'n', style: { fontSize: 14 } }, name),
         h('span', { key: 'h', style: { fontSize: 11, opacity: 0.75 } }, tone.hint),
       ])
@@ -398,16 +425,14 @@ window.__ModuleLoader__.load({
         h('p', { key: 'meta', style: S.meta }, [
           h('span', { key: 'purpose' }, `来源：${item.purposeName ?? PURPOSE_NAMES[item.purpose] ?? '对话'}`),
           h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
-          Array.isArray(item.tools) && item.tools.length > 0
-            ? h('span', { key: 'tools' }, `可用工具：${item.tools.join(' / ')}（暂不支持工具调用）`)
-            : null,
         ]),
-        h(EffortBanner, { key: 'effort', item }),
+        h(ToolsRow, { key: 'tools', tools: item.tools }),
         h(PromptView, { key: 'prompt', item }),
         h('p', {
           key: 'answer-label',
           style: { margin: '12px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, color: COLOR.secondary },
         }, '你的回答'),
+        h(EffortBanner, { key: 'effort', item }),
         h('textarea', {
           key: 'answer',
           value: drafts[item.id] ?? '',
@@ -673,6 +698,7 @@ window.__ModuleLoader__.load({
       const modelName = profile?.modelName || `（未填写姓名）${MODEL_SUFFIX}`
 
       return h('div', {
+        'data-dsh-costx0-desk': '1',
         style: {
           height: '100%', flex: '1 1 0', minHeight: 0, overflow: 'auto', boxSizing: 'border-box',
           padding: '18px 24px 40px', color: COLOR.text, fontSize: 14, lineHeight: 1.6,
@@ -703,7 +729,18 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    // The composer belongs to the conversation shell, not to this view, so the
+    // only supported way to hide it is a package-owned stylesheet: whenever the
+    // desk is mounted, `:has()` removes the chat input from the bottom bar.
+    const DESK_CSS = 'body:has([data-dsh-costx0-desk]) [data-composer-seat]{display:none!important}'
+
     function apply(ctx) {
+      let stylesheet
+      try { stylesheet = require('styles') } catch { stylesheet = undefined }
+      if (stylesheet !== undefined && stylesheet !== null && typeof stylesheet.insert === 'function') {
+        ctx.effect(() => stylesheet.insert(DESK_CSS), 'dsh_costx0_api: hide the chat composer in the desk view')
+      }
+
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: SECTION_ID,

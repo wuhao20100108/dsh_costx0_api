@@ -20,12 +20,15 @@ const React = {
 }
 
 let bundle
+const stylesheets = []
+const styles = { insert(css) { stylesheets.push(css); return () => {} } }
 const window = {
   __ModuleLoader__: {
     load({ id, factory }) {
       assert(id === 'dsh_costx0_api', `bundle id ${id}`)
       bundle = factory(name => {
         if (name === 'react') return React
+        if (name === 'styles') return styles
         throw new Error(`unexpected require(${name})`)
       })
     },
@@ -48,7 +51,9 @@ new vm.Script(source, { filename: 'client.js' }).runInContext(context)
 
 assert(bundle !== undefined, 'ModuleLoader.load called')
 const registrations = []
+const disposers = []
 const ctx = {
+  effect(callback) { disposers.push(callback()); return () => {} },
   slots: {
     inject(name, callback) { registrations.push({ name, value: callback() }) },
     register(options, component) { return { options, component } },
