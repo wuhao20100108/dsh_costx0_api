@@ -254,6 +254,21 @@ window.__ModuleLoader__.load({
         await sendAnswer(id, drafts[id] ?? '')
       }, [drafts, sendAnswer])
 
+      /** Dispatch a subagent: the host turns this into a real tool call. */
+      const dispatchTool = useCallback(async (id, tool) => {
+        setSending(current => ({ ...current, [id]: true }))
+        setError('')
+        try {
+          await post('/answer', { id, tool })
+          settle(id)
+          setNotice('子代理已派发。')
+        } catch (cause) {
+          setError(String(cause?.message ?? cause))
+        } finally {
+          setSending(current => ({ ...current, [id]: false }))
+        }
+      }, [settle])
+
       /** One-click refusal with the preset copy, submitted like a normal answer. */
       const refuseAnswer = useCallback(async id => {
         await sendAnswer(id, REFUSAL_TEXT)
@@ -274,7 +289,7 @@ window.__ModuleLoader__.load({
         }
       }, [settle])
 
-      return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, refuseAnswer, skipAnswer }
+      return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, refuseAnswer, dispatchTool, skipAnswer }
     }
 
     /** Colour coding for the structured request preview (one hue per source). */
@@ -424,8 +439,107 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /**
+     * Normalize the tool's parameter description into renderable fields.
+     * DSH tools may hand us a JSON Schema (`properties`/`required`) or a flat
+     * map of field descriptors; both shapes are understood.
+     */
+    function fieldsOf(parameters) {
+      const value = parameters ?? {}
+      const properties = value.properties ?? (value.type === 'object' ? {} : value)
+      const required = Array.isArray(value.required) ? value.required : []
+      return Object.entries(properties)
+        .filter(([key]) => key !== 'type' && key !== 'properties' && key !== 'required')
+        .map(([name, field]) => {
+          const spec = field !== null && typeof field === 'object' ? field : {}
+          return { name, spec, required: required.includes(name) || spec.required === true }
+        })
+    }
+
+    const SUBAGENT_FIELDS = {
+      description: { label: '任务描述', hint: '3–5 个词，显示用' },
+      prompt: { label: '初始 prompt', hint: '交给子代理的完整任务说明', textarea: true },
+      name: { label: '名称', hint: '可选，小写字母/数字/连字符' },
+      agent_preset: { label: '子代理预设', hint: '留空用默认预设' },
+      provider: { label: '子代理模型 · provider', hint: '留空则继承当前会话模型' },
+      model: { label: '子代理模型 · model', hint: '留空则继承当前会话模型' },
+      reasoning_effort: { label: '子代理推理强度', hint: '留空用子代理模型默认值' },
+    }
+
+    /** Dispatch form shown only when the incoming request exposes a subagent tool. */
+    function SubagentPanel({ item, busy, onDispatch }) {
+      const tools = Array.isArray(item.subagentTools) ? item.subagentTools : []
+      const [toolName, setToolName] = useState(tools[0]?.name ?? '')
+      const tool = tools.find(candidate => candidate.name === toolName) ?? tools[0]
+      const fields = tool === undefined ? [] : fieldsOf(tool.parameters)
+      const [values, setValues] = useState({})
+      const setValue = (name, value) => setValues(current => ({ ...current, [name]: value }))
+
+      const submit = () => {
+        if (busy === true) return
+        const args = {}
+        for (const field of fields) {
+          const raw = values[field.name] ?? ''
+          if (String(raw).trim() !== '') args[field.name] = String(raw).trim()
+        }
+        if ((args.description ?? '') === '' || (args.prompt ?? '') === '') return
+        onDispatch(item.id, { name: tool.name, arguments: args })
+      }
+
+      return h('div', {
+        style: {
+          margin: '10px 0 0', padding: '10px 12px', borderRadius: 8,
+          border: '1px solid #9a7bd655', background: '#9a7bd60d',
+        },
+      }, [
+        h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+          h('strong', { key: 't', style: { fontSize: 13, color: '#7d5fc0' } }, '子代理'),
+          h('span', { key: 'h', style: { fontSize: 11, color: COLOR.secondary } }, '本次请求启用了子代理工具，可额外派发一个'),
+          tools.length > 1
+            ? h('select', {
+                key: 'tool',
+                value: toolName,
+                onChange: event => setToolName(event.target.value),
+                style: { ...S.input, padding: '2px 6px', fontSize: 11 },
+              }, tools.map(candidate => h('option', { key: candidate.name, value: candidate.name }, candidate.name)))
+            : h('span', { key: 'n', style: { fontSize: 11, color: COLOR.secondary } }, `· ${toolName}`),
+        ]),
+        ...fields.map(field => {
+          const meta = SUBAGENT_FIELDS[field.name] ?? { label: field.name, hint: field.spec.description ?? '' }
+          const label = `${meta.label}${field.required ? ' *' : ''}`
+          return h('label', { key: field.name, style: { display: 'block', margin: '8px 0 0', fontSize: 12 } }, [
+            h('span', { key: 'l', style: { color: COLOR.secondary } }, label),
+            meta.textarea === true
+              ? h('textarea', {
+                  key: 'i',
+                  rows: 3,
+                  value: values[field.name] ?? '',
+                  placeholder: meta.hint ?? '',
+                  onChange: event => setValue(field.name, event.target.value),
+                  style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4, resize: 'vertical', fontFamily: 'inherit' },
+                })
+              : h('input', {
+                  key: 'i',
+                  value: values[field.name] ?? '',
+                  placeholder: meta.hint ?? '',
+                  onChange: event => setValue(field.name, event.target.value),
+                  style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4 },
+                }),
+          ])
+        }),
+        h('div', { key: 'act', style: { display: 'flex', justifyContent: 'flex-end', marginTop: 8 } },
+          h('button', {
+            key: 'go',
+            type: 'button',
+            style: S.button,
+            disabled: busy === true || !(values.description ?? '').trim() || !(values.prompt ?? '').trim(),
+            onClick: submit,
+          }, busy === true ? '派发中…' : '派发子代理')),
+      ])
+    }
+
     /** Pending requests with one composer per request; shared by both surfaces. */
-    function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onRefuse, onSkip }) {
+    function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onRefuse, onDispatch, onSkip }) {
       if (items.length === 0) {
         return h('p', { style: { margin: 0, color: COLOR.secondary, fontSize: 13 } }, empty ?? '现在没有待回答的请求。')
       }
@@ -478,6 +592,9 @@ window.__ModuleLoader__.load({
         ]),
         h(ToolsRow, { key: 'tools', tools: item.tools }),
         h(PromptView, { key: 'prompt', item }),
+        Array.isArray(item.subagentTools) && item.subagentTools.length > 0
+          ? h(SubagentPanel, { key: 'subagent', item, busy: sending[item.id] === true, onDispatch })
+          : null,
         h('p', {
           key: 'answer-label',
           style: { margin: '12px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, color: COLOR.secondary },
@@ -731,6 +848,7 @@ window.__ModuleLoader__.load({
             onDraft: desk.setDraft,
             onSubmit: desk.submitAnswer,
             onRefuse: desk.refuseAnswer,
+            onDispatch: desk.dispatchTool,
             onSkip: desk.skipAnswer,
           }),
         ]),
@@ -790,6 +908,7 @@ window.__ModuleLoader__.load({
           onDraft: desk.setDraft,
           onSubmit: desk.submitAnswer,
           onRefuse: desk.refuseAnswer,
+          onDispatch: desk.dispatchTool,
           onSkip: desk.skipAnswer,
         })),
       ])

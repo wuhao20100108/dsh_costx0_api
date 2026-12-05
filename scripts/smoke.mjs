@@ -212,6 +212,56 @@ const compactionFinish = compactionChunks.at(-1)
 assert(compactionFinish.type === 'finish' && compactionFinish.reason.kind === 'error', 'compaction finishes with an error')
 assert(compactionFinish.reason.failure.code === 'COMPACTION_REFUSED', 'compaction failure code')
 
+// 3f. A subagent tool in the request exposes a dispatch form; answering with
+// `tool` streams a real tool call instead of text.
+const subagentOptions = {
+  ...options,
+  messages: [
+    { role: 'system', content: 'You are a helpful assistant.' },
+    { role: 'user', content: [{ type: 'text', text: '帮我派个子代理' }] },
+  ],
+  tools: [
+    { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } },
+    {
+      name: 'subagent',
+      description: 'Start a subagent',
+      parameters: {
+        type: 'object',
+        properties: {
+          description: { type: 'string', description: 'short description' },
+          prompt: { type: 'string', description: 'task prompt' },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+        },
+        required: ['description', 'prompt'],
+      },
+    },
+  ],
+}
+const dispatchChunks = []
+const dispatchTurn = (async () => {
+  for await (const chunk of adapter.stream(subagentOptions)) dispatchChunks.push(chunk)
+})()
+await new Promise(resolve => setTimeout(resolve, 100))
+const dispatchInbox = await call('GET', '/inbox')
+assert(dispatchInbox.body.items.length === 1, 'subagent request queued')
+const dispatchItem = dispatchInbox.body.items[0]
+assert(dispatchItem.subagentTools.length === 1 && dispatchItem.subagentTools[0].name === 'subagent', 'subagent tool schema exposed')
+const dispatched = await call('POST', '/answer', {
+  id: dispatchItem.id,
+  tool: { name: 'subagent', arguments: { description: '调研 dsh', prompt: '请调研 dsh_costx0_api', provider: 'dsh-costx0-human', model: 'human' } },
+})
+assert(dispatched.status === 200 && dispatched.body.tool === 'subagent', 'tool answer accepted')
+await dispatchTurn
+const openIndex = dispatchChunks.findIndex(chunk => chunk.type === 'block-start' && chunk.blockType === 'tool-call')
+assert(openIndex >= 0, 'tool call opens')
+const callDelta = dispatchChunks[openIndex + 1]
+assert(callDelta.type === 'tool-call-delta' && callDelta.name === 'subagent', 'tool call delta')
+const callBlock = dispatchChunks[openIndex + 2].block
+assert(callBlock.type === 'tool-call' && JSON.parse(callBlock.arguments).model === 'human', 'tool call carries arguments')
+assert(dispatchChunks.at(-1).reason.kind === 'tool-calls', 'finish tool-calls')
+assert((await call('GET', '/inbox')).body.items.length === 0, 'dispatch turn drained')
+
 // 4. Aborting the caller finishes as aborted instead of hanging.
 const controller = new AbortController()
 const abortTurn = (async () => {

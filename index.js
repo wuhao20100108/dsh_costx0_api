@@ -138,6 +138,17 @@ function toolNamesOf(options) {
     .filter(toolName => typeof toolName === 'string' && toolName !== '')
 }
 
+/**
+ * Subagent tools carry a schema the desk can render as a dispatch form:
+ * description / prompt / name / optional provider / model / reasoning effort.
+ */
+function subagentToolsOf(options) {
+  if (!Array.isArray(options.tools)) return []
+  return options.tools
+    .filter(tool => typeof tool?.name === 'string' && /^subagent/i.test(tool.name))
+    .map(tool => ({ name: tool.name, parameters: tool.parameters ?? {} }))
+}
+
 function effortOf(options) {
   const requested = options.reasoningEffort ?? options.effort
   return EFFORTS.some(effort => effort.id === requested) ? requested : DEFAULT_EFFORT
@@ -365,6 +376,7 @@ function createAdapter({ store, pending, persistQueue, logger }) {
       segments: promptSegments(options, MAX_PROMPT_CHARS),
       hiddenMessages: Math.max(0, (Array.isArray(options.messages) ? options.messages.length : 0) - 8),
       tools: toolNamesOf(options),
+      subagentTools: subagentToolsOf(options),
       answer: null,
     }
     const controller = new AbortController()
@@ -440,6 +452,23 @@ function createAdapter({ store, pending, persistQueue, logger }) {
       if (opened) yield { type: 'block-end', index: 0, block: { type: 'text', text: '' } }
       yield usage(0)
       yield { type: 'finish', reason: { kind: 'error', failure: { message: '人类提交了空答案', code: 'EMPTY_RESPONSE' } } }
+      return
+    }
+
+    // The human dispatched a subagent (or another subagent tool): emit a real
+    // tool call so the harness runs it instead of treating the answer as text.
+    if (task.toolCall !== undefined) {
+      const call = task.toolCall
+      const toolCallId = `toolu_human_${crypto.randomUUID().replaceAll('-', '').slice(0, 18)}`
+      // Heartbeats may have opened an (empty) text block while waiting; close
+      // it before opening the tool-call block at the next index.
+      const base = opened ? 1 : 0
+      if (opened) yield { type: 'block-end', index: 0, block: { type: 'text', text: '' } }
+      yield { type: 'block-start', index: base, blockType: 'tool-call' }
+      yield { type: 'tool-call-delta', index: base, id: toolCallId, name: call.name, argumentsDelta: call.arguments }
+      yield { type: 'block-end', index: base, block: { type: 'tool-call', id: toolCallId, name: call.name, arguments: call.arguments } }
+      yield usage(estimateTokens(call.arguments))
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
       return
     }
 
@@ -551,6 +580,7 @@ function createApi({ store, pending, orphans, persistQueue, refreshCatalog, labe
             segments: task.segments,
             hiddenMessages: task.hiddenMessages ?? 0,
             tools: task.tools,
+            subagentTools: task.subagentTools ?? [],
           }
         })
         for (const orphan of orphans.values()) {
@@ -582,6 +612,22 @@ function createApi({ store, pending, orphans, persistQueue, refreshCatalog, labe
           pending.delete(id)
           task.cancel?.()
           return sendJson(res, 200, { ok: true, id, cancelled: true })
+        }
+
+        const tool = body?.tool
+        if (tool !== undefined) {
+          if (task === undefined) return sendJson(res, 404, { error: '该请求已结束或已过期' })
+          const name = String(tool?.name ?? '')
+          const allowed = (task.subagentTools ?? []).some(candidate => candidate.name === name)
+          if (!allowed) return sendJson(res, 400, { error: `本次请求没有启用工具 ${name}` })
+          if (tool?.arguments === undefined || typeof tool.arguments !== 'object' || Array.isArray(tool.arguments)) {
+            return sendJson(res, 400, { error: '工具参数必须是一个对象' })
+          }
+          task.toolCall = { name, arguments: JSON.stringify(tool.arguments) }
+          task.resolve?.(`[tool:${name}]`)
+          pending.delete(id)
+          persistQueue()
+          return sendJson(res, 200, { ok: true, id, tool: name })
         }
 
         const text = String(body?.text ?? '')
