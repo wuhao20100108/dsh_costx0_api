@@ -27,6 +27,9 @@ window.__ModuleLoader__.load({
     const MODEL_SUFFIX = '_AI(humAn beIng)'
     const SECTION_ID = 'dsh-costx0-api'
     const EFFORT_NAMES = { light: '摸鱼', balanced: '认真', deep: '深思' }
+    /** One-click refusal: identical copy on host and client. */
+    const REFUSAL_TEXT = '抱歉，这个问题我选择拒绝回答。'
+
     const PURPOSE_NAMES = { turn: '对话', compaction: '上下文压缩', 'auto-review': '自动审查', 'session-title': '会话命名' }
 
     /** Effort banner: the browser shows the selected reasoning level as a strong cue. */
@@ -232,9 +235,8 @@ window.__ModuleLoader__.load({
         setInbox(current => current.filter(item => item.id !== id))
       }, [])
 
-      const submitAnswer = useCallback(async id => {
-        const text = drafts[id] ?? ''
-        if (text.trim() === '') return
+      const sendAnswer = useCallback(async (id, text) => {
+        if (String(text ?? '').trim() === '') return
         setSending(current => ({ ...current, [id]: true }))
         setError('')
         try {
@@ -246,7 +248,16 @@ window.__ModuleLoader__.load({
         } finally {
           setSending(current => ({ ...current, [id]: false }))
         }
-      }, [drafts, settle])
+      }, [settle])
+
+      const submitAnswer = useCallback(async id => {
+        await sendAnswer(id, drafts[id] ?? '')
+      }, [drafts, sendAnswer])
+
+      /** One-click refusal with the preset copy, submitted like a normal answer. */
+      const refuseAnswer = useCallback(async id => {
+        await sendAnswer(id, REFUSAL_TEXT)
+      }, [sendAnswer])
 
       /** End the pending turn without an answer (finishes as aborted). */
       const skipAnswer = useCallback(async id => {
@@ -263,7 +274,7 @@ window.__ModuleLoader__.load({
         }
       }, [settle])
 
-      return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, skipAnswer }
+      return { inbox, drafts, sending, error, notice, setError, setNotice, setDraft, submitAnswer, refuseAnswer, skipAnswer }
     }
 
     /** Colour coding for the structured request preview (one hue per source). */
@@ -414,11 +425,34 @@ window.__ModuleLoader__.load({
     }
 
     /** Pending requests with one composer per request; shared by both surfaces. */
-    function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onSkip }) {
+    function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onRefuse, onSkip }) {
       if (items.length === 0) {
         return h('p', { style: { margin: 0, color: COLOR.secondary, fontSize: 13 } }, empty ?? '现在没有待回答的请求。')
       }
-      return items.map(item => h('div', {
+      return items.map(item => {
+        if (item.stale === true) {
+          return h('div', {
+            key: item.id,
+            style: { border: `1px dashed ${COLOR.border}`, borderRadius: 10, padding: 12, marginBottom: 12, opacity: 0.85 },
+          }, [
+            h('p', { key: 'meta', style: S.meta }, [
+              h('span', { key: 'stale' }, '上次运行遗留'),
+              h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
+            ]),
+            h(PromptView, { key: 'prompt', item }),
+            h('p', { key: 'note', style: { margin: '10px 0', fontSize: 12, color: COLOR.secondary } },
+              '等待这条请求的流已随上次运行中断，无法再作答。确认后可以关闭这条记录。'),
+            h('div', { key: 'row', style: { display: 'flex', justifyContent: 'flex-end' } },
+              h('button', {
+                key: 'dismiss',
+                type: 'button',
+                style: S.buttonGhost,
+                disabled: sending[item.id] === true,
+                onClick: () => void onSkip(item.id),
+              }, '关闭记录')),
+          ])
+        }
+        return h('div', {
         key: item.id,
         style: { border: `1px solid ${COLOR.border}`, borderRadius: 10, padding: 12, marginBottom: 12 },
       }, [
@@ -463,9 +497,18 @@ window.__ModuleLoader__.load({
           },
           style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
         }),
-        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } }, [
+        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' } }, [
           h('button', {
-            key: 'skip',
+            key: 'refuse',
+            type: 'button',
+            title: REFUSAL_TEXT,
+            style: { ...S.buttonGhost, padding: '4px 12px', fontSize: 12, color: '#b4544a', borderColor: '#d9a79f' },
+            disabled: sending[item.id] === true,
+            onClick: () => void onRefuse(item.id),
+          }, '拒答'),
+          h('div', { key: 'right', style: { display: 'flex', gap: 8, alignItems: 'center' } }, [
+            h('button', {
+              key: 'skip',
             type: 'button',
             style: { ...S.buttonGhost, opacity: 0.75, padding: '4px 10px', fontSize: 12 },
             disabled: sending[item.id] === true,
@@ -477,9 +520,11 @@ window.__ModuleLoader__.load({
             style: S.button,
             disabled: sending[item.id] === true || (drafts[item.id] ?? '').trim() === '',
             onClick: () => void onSubmit(item.id),
-          }, sending[item.id] === true ? '提交中…' : '提交答案'),
+            }, sending[item.id] === true ? '提交中…' : '提交答案'),
+          ]),
         ]),
-      ]))
+      ])
+      })
     }
 
     /**
@@ -685,6 +730,7 @@ window.__ModuleLoader__.load({
             sending: desk.sending,
             onDraft: desk.setDraft,
             onSubmit: desk.submitAnswer,
+            onRefuse: desk.refuseAnswer,
             onSkip: desk.skipAnswer,
           }),
         ]),
@@ -743,6 +789,7 @@ window.__ModuleLoader__.load({
             : '现在没有待回答的请求。',
           onDraft: desk.setDraft,
           onSubmit: desk.submitAnswer,
+          onRefuse: desk.refuseAnswer,
           onSkip: desk.skipAnswer,
         })),
       ])

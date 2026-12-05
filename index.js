@@ -40,6 +40,7 @@ const API_PREFIX = '/api/dsh-costx0-api'
 const DATA_DIR = 'dsh_costx0_api'
 const MAX_NAME_LENGTH = 24
 const MAX_PROMPT_CHARS = 12_000
+const REFUSAL_TEXT = '抱歉，这个问题我选择拒绝回答。'
 
 /** While the human thinks, emit an empty delta this often to keep the
  * harness stream watchdog from timing the turn out. */
@@ -84,6 +85,7 @@ function sanitizeName(raw) {
 class SettingsStore {
   constructor() {
     this.file = path.join(resolveDshHome(), DATA_DIR, 'settings.json')
+    this.dir = path.dirname(this.file)
     this.value = { userName: '', updatedAt: null }
     this.lastError = ''
     this.load()
@@ -182,7 +184,7 @@ function splitAnswer(text, size = 26) {
  * The adapter. Structural: the harness wraps plain objects, no base class import
  * is required.
  */
-function createAdapter({ store, pending, logger }) {
+function createAdapter({ store, pending, persistQueue, logger }) {
   // Per-session turn counter, so the inbox can say which step of the
   // conversation a request belongs to (step 1 is the first user message).
   const sessionSteps = new Map()
@@ -334,6 +336,22 @@ function createAdapter({ store, pending, logger }) {
       return
     }
 
+    // Compaction asks the model to replace history with a summary. A human
+    // written summary would be fine, but faking one silently rewrites the
+    // conversation, so the human lane refuses and leaves history untouched.
+    if (options.purpose === 'compaction') {
+      const inputTokens = estimateTokens(summarizePrompt(options, MAX_PROMPT_CHARS))
+      yield { type: 'usage', usage: { inputTokens, outputTokens: 0, totalTokens: inputTokens } }
+      yield {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: { message: '人类模型不提供自动压缩；本次未压缩，历史保持原样', code: 'COMPACTION_REFUSED' },
+        },
+      }
+      return
+    }
+
     const signal = options.signal
     const purpose = options.purpose ?? 'turn'
     const task = {
@@ -355,6 +373,7 @@ function createAdapter({ store, pending, logger }) {
     else signal?.addEventListener('abort', onAbort, { once: true })
 
     pending.set(task.id, task)
+    persistQueue()
     logger.info?.(`dsh_costx0_api: human request ${task.id} queued (${task.prompt.length} chars)`)
 
     const outcome = new Promise((resolve, reject) => {
@@ -398,6 +417,7 @@ function createAdapter({ store, pending, logger }) {
       }
     } finally {
       pending.delete(task.id)
+      persistQueue()
       signal?.removeEventListener('abort', onAbort)
     }
     if (task.cancelled === true) aborted = true
@@ -482,7 +502,7 @@ async function readJson(req, limit = 1 << 20) {
 }
 
 /** The plugin's same-origin JSON API, mounted at `/api/dsh-costx0-api`. */
-function createApi({ store, pending, refreshCatalog, labelOfSession, logger }) {
+function createApi({ store, pending, orphans, persistQueue, refreshCatalog, labelOfSession, logger }) {
   return async function api(req, res) {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const route = url.pathname.startsWith(API_PREFIX)
@@ -533,6 +553,9 @@ function createApi({ store, pending, refreshCatalog, labelOfSession, logger }) {
             tools: task.tools,
           }
         })
+        for (const orphan of orphans.values()) {
+          items.push({ ...orphan, stale: true, purposeName: purposeLabel(orphan.purpose) })
+        }
         return sendJson(res, 200, { items })
       }
 
@@ -540,6 +563,17 @@ function createApi({ store, pending, refreshCatalog, labelOfSession, logger }) {
         const body = await readJson(req)
         const id = String(body?.id ?? '')
         const task = pending.get(id)
+
+        // Restored requests died with the previous host run: the waiting
+        // stream no longer exists, so they can only be dismissed.
+        if (task === undefined && orphans.has(id)) {
+          if (body?.cancel === true) {
+            orphans.delete(id)
+            persistQueue()
+            return sendJson(res, 200, { ok: true, id, dismissed: true })
+          }
+          return sendJson(res, 409, { error: '这条请求来自上次运行，等待的流已中断，无法再作答' })
+        }
 
         // "Skip" from the inbox: end the pending turn as aborted instead of
         // waiting for an answer.
@@ -589,7 +623,46 @@ function readVersion() {
 export function apply(ctx, config) {
   const store = new SettingsStore()
   const pending = new Map()
-  const adapter = createAdapter({ store, pending, logger: ctx.logger })
+  const orphans = new Map()
+  const queueFile = path.join(store.dir, 'pending.json')
+
+  function persistQueue() {
+    try {
+      const write = task => ({
+        id: task.id,
+        createdAt: task.createdAt,
+        purpose: task.purpose,
+        sessionId: task.sessionId ?? '',
+        step: task.step ?? 0,
+        effort: task.effort,
+        effortName: effortLabel(task.effort),
+        prompt: task.prompt,
+        segments: task.segments,
+        tools: task.tools,
+        hiddenMessages: task.hiddenMessages ?? 0,
+      })
+      const payload = { live: [...pending.values()].map(write), orphans: [...orphans.values()] }
+      fs.writeFileSync(queueFile, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh_costx0_api: could not persist the inbox: ${error?.message ?? error}`)
+    }
+  }
+
+  try {
+    const saved = JSON.parse(fs.readFileSync(queueFile, 'utf8'))
+    // Anything left in `live` from a previous run lost the stream that was
+    // waiting for it, so it becomes a read-only orphan record too.
+    const restored = [...(Array.isArray(saved?.live) ? saved.live : []), ...(Array.isArray(saved?.orphans) ? saved.orphans : [])]
+    for (const item of restored) {
+      if (item !== null && typeof item === 'object' && typeof item.id === 'string') {
+        orphans.set(item.id, { ...item, stale: true })
+      }
+    }
+    if (orphans.size > 0) persistQueue()
+  } catch {
+    // First run, or a corrupt snapshot: start with an empty orphan list.
+  }
+  const adapter = createAdapter({ store, pending, persistQueue, logger: ctx.logger })
 
   const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
   ctx.logger?.info?.(`dsh_costx0_api: provider "${PROVIDER}" registered (name=${store.value.userName || 'unset'})`)
@@ -628,7 +701,7 @@ export function apply(ctx, config) {
   ctx.inject(['webServer'], scoped => {
     const server = scoped.webServer
     const logger = scoped.logger ?? ctx.logger
-    const api = createApi({ store, pending, refreshCatalog, labelOfSession, logger })
+    const api = createApi({ store, pending, orphans, persistQueue, refreshCatalog, labelOfSession, logger })
     scoped.effect(
       () => server.register({ kind: 'prefix', path: API_PREFIX, auth: 'required', handler: api }),
       'dsh_costx0_api: settings API',

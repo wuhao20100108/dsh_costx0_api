@@ -149,6 +149,8 @@ assert(firstContent !== undefined, 'stream starts producing text content')
 assert(firstContent.type === 'text-delta' || firstContent.blockType === 'text', 'text content type')
 assert(kinds.includes('text-delta') && kinds.includes('block-end'), 'text deltas + block end')
 assert(kinds.indexOf('usage') < kinds.indexOf('finish'), 'usage before finish')
+assert(fs.existsSync(path.join(tmpHome, 'dsh_costx0_api', 'pending.json')), 'inbox snapshot persisted')
+
 const joined = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')
 assert(joined === answer, 'answer reassembled from deltas')
 const closed = chunks.find(chunk => chunk.type === 'block-end').block
@@ -201,6 +203,14 @@ const childAnswer = await call('POST', '/answer', { id: childInbox.body.items[0]
 assert(childAnswer.status === 200, 'subagent answer accepted')
 await childTurn
 assert(childChunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('') === '子代理答案', 'subagent answer streams back')
+
+// 3e. Compaction is refused up front: history must not be rewritten by a fake summary.
+const compactionChunks = []
+for await (const chunk of adapter.stream({ ...options, purpose: 'compaction' })) compactionChunks.push(chunk)
+assert((await call('GET', '/inbox')).body.items.length === 0, 'compaction never queues a human question')
+const compactionFinish = compactionChunks.at(-1)
+assert(compactionFinish.type === 'finish' && compactionFinish.reason.kind === 'error', 'compaction finishes with an error')
+assert(compactionFinish.reason.failure.code === 'COMPACTION_REFUSED', 'compaction failure code')
 
 // 4. Aborting the caller finishes as aborted instead of hanging.
 const controller = new AbortController()
