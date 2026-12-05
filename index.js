@@ -142,6 +142,33 @@ function toolNamesOf(options) {
  * Subagent tools carry a schema the desk can render as a dispatch form:
  * description / prompt / name / optional provider / model / reasoning effort.
  */
+/**
+ * Every tool the request exposes, so the desk can offer a generic tool-call
+ * form. Parameters travel as JSON Schema (or a flat field map) and are large,
+ * so keep only schemas whose serialized form stays under a sane size.
+ */
+function toolSchemasOf(options) {
+  if (!Array.isArray(options.tools)) return []
+  return options.tools
+    .filter(tool => typeof tool?.name === 'string' && tool.name !== '')
+    .map(tool => {
+      const parameters = tool.parameters ?? {}
+      let serialized = ''
+      try {
+        serialized = JSON.stringify(parameters)
+      } catch {
+        serialized = ''
+      }
+      const usable = serialized !== '' && serialized.length <= 20_000
+      return {
+        name: tool.name,
+        description: typeof tool.description === 'string' ? tool.description : '',
+        parameters: usable ? parameters : {},
+        schemaOmitted: !usable,
+      }
+    })
+}
+
 function subagentToolsOf(options) {
   if (!Array.isArray(options.tools)) return []
   return options.tools
@@ -377,6 +404,7 @@ function createAdapter({ store, pending, persistQueue, logger }) {
       hiddenMessages: Math.max(0, (Array.isArray(options.messages) ? options.messages.length : 0) - 8),
       tools: toolNamesOf(options),
       subagentTools: subagentToolsOf(options),
+      toolSchemas: toolSchemasOf(options),
       answer: null,
     }
     const controller = new AbortController()
@@ -581,6 +609,7 @@ function createApi({ store, pending, orphans, persistQueue, refreshCatalog, labe
             hiddenMessages: task.hiddenMessages ?? 0,
             tools: task.tools,
             subagentTools: task.subagentTools ?? [],
+            toolSchemas: task.toolSchemas ?? [],
           }
         })
         for (const orphan of orphans.values()) {
@@ -618,7 +647,7 @@ function createApi({ store, pending, orphans, persistQueue, refreshCatalog, labe
         if (tool !== undefined) {
           if (task === undefined) return sendJson(res, 404, { error: '该请求已结束或已过期' })
           const name = String(tool?.name ?? '')
-          const allowed = (task.subagentTools ?? []).some(candidate => candidate.name === name)
+          const allowed = (task.toolSchemas ?? []).some(candidate => candidate.name === name)
           if (!allowed) return sendJson(res, 400, { error: `本次请求没有启用工具 ${name}` })
           if (tool?.arguments === undefined || typeof tool.arguments !== 'object' || Array.isArray(tool.arguments)) {
             return sendJson(res, 400, { error: '工具参数必须是一个对象' })

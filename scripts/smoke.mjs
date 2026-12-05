@@ -223,6 +223,18 @@ const subagentOptions = {
   tools: [
     { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } },
     {
+      name: 'bash',
+      description: 'Run a shell command',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'shell command' },
+          timeout_ms: { type: 'number' },
+        },
+        required: ['command'],
+      },
+    },
+    {
       name: 'subagent',
       description: 'Start a subagent',
       parameters: {
@@ -247,6 +259,9 @@ const dispatchInbox = await call('GET', '/inbox')
 assert(dispatchInbox.body.items.length === 1, 'subagent request queued')
 const dispatchItem = dispatchInbox.body.items[0]
 assert(dispatchItem.subagentTools.length === 1 && dispatchItem.subagentTools[0].name === 'subagent', 'subagent tool schema exposed')
+assert(Array.isArray(dispatchItem.toolSchemas) && dispatchItem.toolSchemas.some(tool => tool.name === 'bash'), 'all tool schemas exposed')
+const bashTool = dispatchItem.toolSchemas.find(tool => tool.name === 'bash')
+assert(bashTool.parameters.properties.command.type === 'string', 'bash schema kept')
 const dispatched = await call('POST', '/answer', {
   id: dispatchItem.id,
   tool: { name: 'subagent', arguments: { description: '调研 dsh', prompt: '请调研 dsh_costx0_api', provider: 'dsh-costx0-human', model: 'human' } },
@@ -261,6 +276,26 @@ const callBlock = dispatchChunks[openIndex + 2].block
 assert(callBlock.type === 'tool-call' && JSON.parse(callBlock.arguments).model === 'human', 'tool call carries arguments')
 assert(dispatchChunks.at(-1).reason.kind === 'tool-calls', 'finish tool-calls')
 assert((await call('GET', '/inbox')).body.items.length === 0, 'dispatch turn drained')
+
+// 3g. Answering with a non-subagent tool (bash) also streams a real tool call.
+const bashChunks = []
+const bashTurn = (async () => {
+  for await (const chunk of adapter.stream(subagentOptions)) bashChunks.push(chunk)
+})()
+await new Promise(resolve => setTimeout(resolve, 100))
+const bashInbox = await call('GET', '/inbox')
+assert(bashInbox.body.items.length === 1, 'bash turn queued')
+const bashItem = bashInbox.body.items[0]
+const bashAnswer = await call('POST', '/answer', { id: bashItem.id, tool: { name: 'bash', arguments: { command: 'ls -la', timeout_ms: 5000 } } })
+assert(bashAnswer.status === 200 && bashAnswer.body.tool === 'bash', 'bash tool answer accepted')
+await bashTurn
+const bashCall = bashChunks.find(chunk => chunk.type === 'block-end' && chunk.block?.type === 'tool-call')
+assert(bashCall !== undefined && bashCall.block.name === 'bash', 'bash tool call emitted')
+const bashArgs = JSON.parse(bashCall.block.arguments)
+assert(bashArgs.command === 'ls -la' && bashArgs.timeout_ms === 5000, 'bash args carried')
+assert(bashChunks.at(-1).reason.kind === 'tool-calls', 'bash finish tool-calls')
+const disallowed = await call('POST', '/answer', { id: 'x', tool: { name: 'nope', arguments: {} } })
+assert(disallowed.status === 404 || disallowed.status === 400, 'unknown tool rejected')
 
 // 4. Aborting the caller finishes as aborted instead of hanging.
 const controller = new AbortController()

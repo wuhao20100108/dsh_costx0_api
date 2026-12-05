@@ -538,6 +538,212 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    const TOOL_LABELS = {
+      command: '命令', timeout_ms: '超时（毫秒）', cwd: '工作目录', path: '路径',
+      content: '内容', text: '文本', pattern: '匹配模式', patch: '补丁', old_string: '原文本',
+      new_string: '新文本', description: '说明', query: '查询', prompt: '提示词',
+      url: '链接', body: '请求体', method: '方法', headers: '请求头', args: '参数',
+    }
+
+    const TOOL_LONG_FIELDS = new Set(['command', 'patch', 'content', 'text', 'body', 'prompt', 'script', 'query', 'code'])
+
+    /**
+     * Generic tool-call form (plan C): pick a tool from a searchable dropdown,
+     * fill the schema-driven fields, or switch to raw JSON. Subagent tools are
+     * excluded here because they have their own panel above.
+     */
+    function ToolPanel({ item, busy, onDispatch }) {
+      const tools = (Array.isArray(item.toolSchemas) ? item.toolSchemas : [])
+        .filter(tool => !/^subagent/i.test(tool.name))
+      const [open, setOpen] = useState(false)
+      const [query, setQuery] = useState('')
+      const [toolName, setToolName] = useState(tools[0]?.name ?? '')
+      const [values, setValues] = useState({})
+      const [advanced, setAdvanced] = useState(false)
+      const [jsonText, setJsonText] = useState('')
+      const [error, setError] = useState('')
+
+      if (tools.length === 0) return null
+
+      const tool = tools.find(candidate => candidate.name === toolName) ?? tools[0]
+      const fields = fieldsOf(tool.parameters)
+      const needle = query.trim().toLowerCase()
+      const filtered = needle === '' ? tools : tools.filter(candidate => candidate.name.toLowerCase().includes(needle))
+
+      const skeleton = () => {
+        const shape = {}
+        for (const field of fields) {
+          shape[field.name] = field.spec.type === 'boolean' ? false
+            : field.spec.type === 'number' || field.spec.type === 'integer' ? 0
+            : field.spec.type === 'object' ? {}
+            : field.spec.type === 'array' ? []
+            : ''
+        }
+        return JSON.stringify(shape, null, 2)
+      }
+
+      const pickTool = name => {
+        setToolName(name)
+        setValues({})
+        setError('')
+        setAdvanced(false)
+        setJsonText('')
+      }
+
+      const setValue = (name, value) => setValues(current => ({ ...current, [name]: value }))
+
+      const submit = () => {
+        if (busy === true) return
+        setError('')
+        let args = {}
+        if (advanced === true) {
+          try {
+            args = JSON.parse(jsonText)
+          } catch {
+            setError('JSON 不合法，先修一下再提交')
+            return
+          }
+          if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+            setError('工具参数必须是一个 JSON 对象')
+            return
+          }
+        } else {
+          for (const field of fields) {
+            const raw = values[field.name]
+            if (raw === undefined || raw === '') {
+              if (field.required) {
+                setError(`缺少必填参数：${field.name}`)
+                return
+              }
+              continue
+            }
+            if (field.spec.type === 'boolean') {
+              args[field.name] = raw === true
+              continue
+            }
+            if (field.spec.type === 'number' || field.spec.type === 'integer') {
+              const parsed = Number(raw)
+              if (Number.isNaN(parsed)) {
+                setError(`${field.name} 需要数字`)
+                return
+              }
+              args[field.name] = parsed
+              continue
+            }
+            if (field.spec.type === 'object' || field.spec.type === 'array') {
+              try {
+                args[field.name] = JSON.parse(raw)
+              } catch {
+                setError(`${field.name} 需要合法 JSON`)
+                return
+              }
+              continue
+            }
+            args[field.name] = String(raw)
+          }
+        }
+        onDispatch(item.id, { name: tool.name, arguments: args })
+      }
+
+      const control = field => {
+        const value = values[field.name]
+        const base = { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4 }
+        if (Array.isArray(field.spec.enum) && field.spec.enum.length > 0) {
+          return h('select', { key: 'i', value: value ?? '', onChange: event => setValue(field.name, event.target.value), style: base },
+            [h('option', { key: '', value: '' }, '（选择）'),
+              ...field.spec.enum.map(option => h('option', { key: String(option), value: String(option) }, String(option)))])
+        }
+        if (field.spec.type === 'boolean') {
+          return h('label', { key: 'i', style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 12 } },
+            h('input', { type: 'checkbox', checked: value === true, onChange: event => setValue(field.name, event.target.checked) }), '是')
+        }
+        if (field.spec.type === 'object' || field.spec.type === 'array') {
+          return h('textarea', {
+            key: 'i', rows: 3, value: value ?? '', placeholder: field.spec.type === 'array' ? '例如 ["a","b"]' : '例如 {"key":"value"}',
+            onChange: event => setValue(field.name, event.target.value),
+            style: { ...base, resize: 'vertical', fontFamily: 'ui-monospace, Menlo, monospace' },
+          })
+        }
+        if (TOOL_LONG_FIELDS.has(field.name) || /(内容|命令|脚本|正文|代码)/u.test(field.spec.description ?? '')) {
+          return h('textarea', {
+            key: 'i', rows: 3, value: value ?? '', placeholder: field.spec.description ?? '',
+            onChange: event => setValue(field.name, event.target.value),
+            style: { ...base, resize: 'vertical', fontFamily: 'inherit' },
+          })
+        }
+        return h('input', {
+          key: 'i', value: value ?? '', placeholder: field.spec.description ?? '',
+          inputMode: field.spec.type === 'number' || field.spec.type === 'integer' ? 'numeric' : undefined,
+          onChange: event => setValue(field.name, event.target.value),
+          style: base,
+        })
+      }
+
+      return h('div', {
+        style: { margin: '10px 0 0', padding: '8px 12px', borderRadius: 8, border: '1px solid #64b5a655', background: '#64b5a60a' },
+      }, [
+        h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+          h('button', {
+            key: 'toggle', type: 'button',
+            onClick: () => setOpen(current => !current),
+            style: { ...S.buttonGhost, padding: '2px 8px', fontSize: 12 },
+          }, `${open === true ? '▾' : '▸'} 调用工具（${tools.length} 个可用）`),
+          h('span', { key: 'h', style: { fontSize: 11, color: COLOR.secondary } }, '填好参数提交，DSH 会真的执行这个工具'),
+        ]),
+        open !== true ? null : h('div', { key: 'body' }, [
+          h('div', { key: 'pick', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } }, [
+            h('input', {
+              key: 'q', value: query, placeholder: '搜索工具名…',
+              onChange: event => setQuery(event.target.value),
+              style: { ...S.input, flex: '1 1 140px', minWidth: 120 },
+            }),
+            h('select', {
+              key: 's', value: tool.name,
+              onChange: event => pickTool(event.target.value),
+              style: { ...S.input, flex: '2 1 180px', minWidth: 160 },
+            }, filtered.length === 0
+              ? [h('option', { key: 'none', value: '' }, '没有匹配的工具')]
+              : filtered.map(candidate => h('option', { key: candidate.name, value: candidate.name }, candidate.name))),
+          ]),
+          tool.description !== '' ? h('p', { key: 'd', style: { margin: '6px 0 0', fontSize: 11, color: COLOR.secondary } }, tool.description) : null,
+          tool.schemaOmitted === true
+            ? h('p', { key: 'omit', style: { margin: '6px 0 0', fontSize: 12, color: '#b4791f' } }, '这个工具的参数说明过大，已省略结构化表单，请用下面的 JSON 模式直接填写。')
+            : null,
+          tool.schemaOmitted !== true && fields.length === 0
+            ? h('p', { key: 'nofield', style: { margin: '6px 0 0', fontSize: 12, color: COLOR.secondary } }, '这个工具没有声明参数，可直接提交，或打开高级模式手写 arguments。')
+            : null,
+          ...(tool.schemaOmitted === true ? [] : fields.map(field => h('label', { key: field.name, style: { display: 'block', margin: '8px 0 0', fontSize: 12 } }, [
+            h('span', { key: 'l', style: { color: COLOR.secondary } }, `${TOOL_LABELS[field.name] ?? field.name}${field.required ? ' *' : ''}`),
+            control(field),
+          ]))),
+          h('label', { key: 'adv', style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, fontSize: 12, color: COLOR.secondary } },
+            h('input', {
+              type: 'checkbox', checked: advanced === true,
+              onChange: event => {
+                const next = event.target.checked
+                setAdvanced(next)
+                setError('')
+                if (next) setJsonText(jsonText === '' ? skeleton() : jsonText)
+              },
+            }), '高级模式：直接编辑 arguments JSON'),
+          advanced === true
+            ? h('textarea', {
+                key: 'json', rows: 6, value: jsonText,
+                onChange: event => setJsonText(event.target.value),
+                style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 6, resize: 'vertical', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12 },
+              })
+            : null,
+          error !== '' ? h('p', { key: 'err', style: { margin: '6px 0 0', fontSize: 12, color: '#c0392b' } }, error) : null,
+          h('div', { key: 'act', style: { display: 'flex', justifyContent: 'flex-end', marginTop: 8 } },
+            h('button', {
+              key: 'go', type: 'button', style: S.button,
+              disabled: busy === true || tool.name === '',
+              onClick: submit,
+            }, busy === true ? '提交中…' : `调用 ${tool.name}`)),
+        ]),
+      ])
+    }
+
     /** Pending requests with one composer per request; shared by both surfaces. */
     function InboxList({ items, drafts, sending, empty, onDraft, onSubmit, onRefuse, onDispatch, onSkip }) {
       if (items.length === 0) {
@@ -595,6 +801,7 @@ window.__ModuleLoader__.load({
         Array.isArray(item.subagentTools) && item.subagentTools.length > 0
           ? h(SubagentPanel, { key: 'subagent', item, busy: sending[item.id] === true, onDispatch })
           : null,
+        h(ToolPanel, { key: 'tool-calls', item, busy: sending[item.id] === true, onDispatch }),
         h('p', {
           key: 'answer-label',
           style: { margin: '12px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, color: COLOR.secondary },
