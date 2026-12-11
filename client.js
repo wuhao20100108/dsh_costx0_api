@@ -799,7 +799,9 @@ window.__ModuleLoader__.load({
             : null,
           h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
         ]),
-        Array.isArray(item.toolSchemas) && item.toolSchemas.length > 0 ? null : h(ToolsRow, { key: 'tools', tools: item.tools }),
+        Array.isArray(item.toolSchemas) && item.toolSchemas.some(tool => !/^subagent/i.test(tool.name))
+          ? null
+          : h(ToolsRow, { key: 'tools', tools: item.tools }),
         h(PromptView, { key: 'prompt', item }),
         Array.isArray(item.subagentTools) && item.subagentTools.length > 0
           ? h(SubagentPanel, { key: 'subagent', item, busy: sending[item.id] === true, onDispatch })
