@@ -28,15 +28,15 @@ window.__ModuleLoader__.load({
     const SECTION_ID = 'dsh-costx0-api'
     const EFFORT_NAMES = { light: '摸鱼', balanced: '认真', deep: '深思' }
     /** One-click refusal: identical copy on host and client. */
-    const REFUSAL_TEXT = '抱歉，这个问题我选择拒绝回答。'
+    const REFUSAL_TEXT = '抱歉，这个问题我无法协助。'
 
     const PURPOSE_NAMES = { turn: '对话', compaction: '上下文压缩', 'auto-review': '自动审查', 'session-title': '会话命名' }
 
     /** Effort banner: the browser shows the selected reasoning level as a strong cue. */
     const EFFORT_TONE = {
-      light: { bg: 'color-mix(in srgb, #8a94a3 16%, transparent)', fg: '#6d7785', hint: '随便答一句就行' },
-      balanced: { bg: 'color-mix(in srgb, #5aa7ff 18%, transparent)', fg: '#2f7ad1', hint: '正常展开作答' },
-      deep: { bg: 'color-mix(in srgb, #9a7bd6 20%, transparent)', fg: '#6b4bb5', hint: '多写几层，允许长一点' },
+      light: { bg: 'color-mix(in srgb, #8a94a3 16%, transparent)', fg: '#6d7785', hint: '划水摸鱼ing……' },
+      balanced: { bg: 'color-mix(in srgb, #5aa7ff 18%, transparent)', fg: '#2f7ad1', hint: 'Let me……' },
+      deep: { bg: 'color-mix(in srgb, #9a7bd6 20%, transparent)', fg: '#6b4bb5', hint: '深度思考……' },
     }
 
     /**
@@ -468,75 +468,82 @@ window.__ModuleLoader__.load({
       reasoning_effort: { label: '子代理推理强度', hint: '留空用子代理模型默认值' },
     }
 
-    /** Dispatch form shown only when the incoming request exposes a subagent tool. */
+    /**
+     * Dispatch form shown only when the incoming request exposes a subagent
+     * tool. Collapsed by default so it cannot crowd the answer card.
+     */
     function SubagentPanel({ item, busy, onDispatch }) {
       const tools = Array.isArray(item.subagentTools) ? item.subagentTools : []
+      const [open, setOpen] = useState(false)
       const [toolName, setToolName] = useState(tools[0]?.name ?? '')
       const tool = tools.find(candidate => candidate.name === toolName) ?? tools[0]
       const fields = tool === undefined ? [] : fieldsOf(tool.parameters)
       const [values, setValues] = useState({})
       const setValue = (name, value) => setValues(current => ({ ...current, [name]: value }))
+      const ready = (values.description ?? '').trim() !== '' && (values.prompt ?? '').trim() !== ''
 
       const submit = () => {
-        if (busy === true) return
+        if (busy === true || ready !== true) return
         const args = {}
         for (const field of fields) {
           const raw = values[field.name] ?? ''
           if (String(raw).trim() !== '') args[field.name] = String(raw).trim()
         }
-        if ((args.description ?? '') === '' || (args.prompt ?? '') === '') return
         onDispatch(item.id, { name: tool.name, arguments: args })
       }
 
       return h('div', {
         style: {
-          margin: '10px 0 0', padding: '10px 12px', borderRadius: 8,
+          margin: '10px 0 0', padding: '8px 12px', borderRadius: 8,
           border: '1px solid #9a7bd655', background: '#9a7bd60d',
         },
       }, [
         h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
-          h('strong', { key: 't', style: { fontSize: 13, color: '#7d5fc0' } }, '子代理'),
-          h('span', { key: 'h', style: { fontSize: 11, color: COLOR.secondary } }, '本次请求启用了子代理工具，可额外派发一个'),
+          h('button', {
+            key: 'toggle', type: 'button',
+            onClick: () => setOpen(current => !current),
+            style: { ...S.buttonGhost, padding: '2px 9px', fontSize: 12, fontWeight: 600, color: '#7d5fc0', borderColor: '#c4b2e0' },
+          }, `${open === true ? '▾' : '▸'} 子代理（${tools.length} 个工具）`),
+          h('span', { key: 'h', style: { fontSize: 11, color: COLOR.secondary } },
+            open === true ? '填好任务描述和初始 prompt 后派发' : '本次请求启用了子代理工具，展开可派发'),
+        ]),
+        open !== true ? null : h('div', { key: 'body' }, [
           tools.length > 1
             ? h('select', {
-                key: 'tool',
-                value: toolName,
-                onChange: event => setToolName(event.target.value),
-                style: { ...S.input, padding: '2px 6px', fontSize: 11 },
+                key: 'tool', value: toolName,
+                onChange: event => { setToolName(event.target.value); setValues({}) },
+                style: { ...S.input, marginTop: 8, padding: '6px 10px', fontSize: 13 },
               }, tools.map(candidate => h('option', { key: candidate.name, value: candidate.name }, candidate.name)))
-            : h('span', { key: 'n', style: { fontSize: 11, color: COLOR.secondary } }, `· ${toolName}`),
+            : null,
+          ...fields.map(field => {
+            const meta = SUBAGENT_FIELDS[field.name] ?? { label: field.name, hint: field.spec.description ?? '' }
+            const label = `${meta.label}${field.required ? ' *' : ''}`
+            return h('label', { key: field.name, style: { display: 'block', margin: '8px 0 0', fontSize: 12 } }, [
+              h('span', { key: 'l', style: { color: COLOR.secondary } }, label),
+              meta.textarea === true
+                ? h('textarea', {
+                    key: 'i', rows: 3,
+                    value: values[field.name] ?? '',
+                    placeholder: meta.hint ?? '',
+                    onChange: event => setValue(field.name, event.target.value),
+                    style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4, resize: 'vertical', fontFamily: 'inherit' },
+                  })
+                : h('input', {
+                    key: 'i',
+                    value: values[field.name] ?? '',
+                    placeholder: meta.hint ?? '',
+                    onChange: event => setValue(field.name, event.target.value),
+                    style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4 },
+                  }),
+            ])
+          }),
+          h('div', { key: 'act', style: { display: 'flex', justifyContent: 'flex-end', marginTop: 8 } },
+            h('button', {
+              key: 'go', type: 'button', style: S.button,
+              disabled: busy === true || ready !== true,
+              onClick: submit,
+            }, busy === true ? '派发中…' : '派发子代理')),
         ]),
-        ...fields.map(field => {
-          const meta = SUBAGENT_FIELDS[field.name] ?? { label: field.name, hint: field.spec.description ?? '' }
-          const label = `${meta.label}${field.required ? ' *' : ''}`
-          return h('label', { key: field.name, style: { display: 'block', margin: '8px 0 0', fontSize: 12 } }, [
-            h('span', { key: 'l', style: { color: COLOR.secondary } }, label),
-            meta.textarea === true
-              ? h('textarea', {
-                  key: 'i',
-                  rows: 3,
-                  value: values[field.name] ?? '',
-                  placeholder: meta.hint ?? '',
-                  onChange: event => setValue(field.name, event.target.value),
-                  style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4, resize: 'vertical', fontFamily: 'inherit' },
-                })
-              : h('input', {
-                  key: 'i',
-                  value: values[field.name] ?? '',
-                  placeholder: meta.hint ?? '',
-                  onChange: event => setValue(field.name, event.target.value),
-                  style: { ...S.input, width: '100%', boxSizing: 'border-box', marginTop: 4 },
-                }),
-          ])
-        }),
-        h('div', { key: 'act', style: { display: 'flex', justifyContent: 'flex-end', marginTop: 8 } },
-          h('button', {
-            key: 'go',
-            type: 'button',
-            style: S.button,
-            disabled: busy === true || !(values.description ?? '').trim() || !(values.prompt ?? '').trim(),
-            onClick: submit,
-          }, busy === true ? '派发中…' : '派发子代理')),
       ])
     }
 

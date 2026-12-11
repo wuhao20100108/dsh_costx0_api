@@ -40,7 +40,7 @@ const API_PREFIX = '/api/dsh-costx0-api'
 const DATA_DIR = 'dsh_costx0_api'
 const MAX_NAME_LENGTH = 24
 const MAX_PROMPT_CHARS = 12_000
-const REFUSAL_TEXT = '抱歉，这个问题我选择拒绝回答。'
+const REFUSAL_TEXT = '抱歉，这个问题我无法协助。'
 
 /** While the human thinks, emit an empty delta this often to keep the
  * harness stream watchdog from timing the turn out. */
@@ -54,9 +54,9 @@ const HEARTBEAT_MS = Number(process.env.DSH_COSTX0_API_HEARTBEAT_MS ?? '') > 0
  * it means for them.
  */
 const EFFORTS = [
-  { id: 'light', name: '摸鱼', description: '意思一下，能一句说完就一句' },
-  { id: 'balanced', name: '认真', description: '正常作答，该展开就展开' },
-  { id: 'deep', name: '深思', description: '多掰扯几层，允许写长一点' },
+  { id: 'light', name: '摸鱼', description: '划水摸鱼ing……' },
+  { id: 'balanced', name: '认真', description: 'Let me……' },
+  { id: 'deep', name: '深思', description: '深度思考……' },
 ]
 const DEFAULT_EFFORT = 'balanced'
 
