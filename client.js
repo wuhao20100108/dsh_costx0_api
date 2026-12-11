@@ -100,7 +100,7 @@ window.__ModuleLoader__.load({
     }
 
     const S = {
-      section: { padding: '20px 24px 32px', color: COLOR.text, fontSize: 14, lineHeight: 1.6, maxWidth: 760 },
+      section: { padding: '20px 24px 32px', color: COLOR.text, fontSize: 14, lineHeight: 1.6, maxWidth: 760, margin: '0 auto' },
       h1: { fontSize: 18, fontWeight: 600, margin: '0 0 4px' },
       sub: { color: COLOR.secondary, fontSize: 13, margin: '0 0 20px' },
       card: { border: `1px solid ${COLOR.border}`, borderRadius: 12, padding: '16px 18px', marginBottom: 16, background: COLOR.card },
@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       error: { color: 'var(--dsw-alias-state-error-primary, #d03050)', fontSize: 13, margin: '8px 0 0' },
       notice: { color: 'var(--dsw-alias-state-success-primary, #18a058)', fontSize: 13, margin: '8px 0 0' },
       pre: {
-        whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0, maxHeight: 260, overflow: 'auto',
+        whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere', margin: 0, maxHeight: 260, overflow: 'auto',
         font: 'inherit', fontSize: 13, background: COLOR.field, borderRadius: 8, padding: 12, color: COLOR.text,
       },
       meta: { color: COLOR.secondary, fontSize: 12, margin: '0 0 8px', display: 'flex', gap: 10, flexWrap: 'wrap' },
@@ -310,13 +310,15 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = useState(Boolean(defaultOpen))
       const tone = SEGMENT_TONE[segment.kind] ?? SEGMENT_TONE.system
       const monospace = segment.kind === 'tools' || segment.kind === 'tool-result'
-      const lines = String(segment.text).split('\n').length
+      // Collapse the blank-line padding that model prompts tend to carry.
+      const text = String(segment.text ?? '').replace(/^\s*\n+/, '').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '')
+      const lines = text === '' ? 0 : text.split('\n').length
       return h('div', {
         style: {
           borderLeft: `4px solid ${tone.bar}`,
           borderRadius: 6,
           background: muted ? 'transparent' : 'rgba(255,255,255,.02)',
-          margin: '0 0 8px',
+          margin: '0 0 6px',
           opacity: muted ? 0.72 : 1,
         },
       }, [
@@ -325,17 +327,17 @@ window.__ModuleLoader__.load({
           type: 'button',
           onClick: () => setOpen(current => !current),
           style: {
-            display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '6px 10px',
+            display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '4px 9px',
             background: 'transparent', border: 0, cursor: 'pointer', font: 'inherit', textAlign: 'left',
-            color: COLOR.text,
+            color: COLOR.text, lineHeight: 1.4,
           },
         }, [
           h('span', { key: 'chevron', style: { color: COLOR.secondary, fontSize: 11, width: 10 } }, open ? '▾' : '▸'),
           h('span', {
             key: 'chip',
             style: {
-              fontSize: 12, fontWeight: 600, color: tone.chip, border: `1px solid ${tone.bar}`,
-              borderRadius: 999, padding: '1px 8px', background: 'transparent', whiteSpace: 'nowrap',
+              fontSize: 11, fontWeight: 600, color: tone.chip, border: `1px solid ${tone.bar}`,
+              borderRadius: 999, padding: '1px 7px', background: 'transparent', whiteSpace: 'nowrap',
             },
           }, segment.label ?? '内容'),
           h('span', { key: 'size', style: { color: COLOR.secondary, fontSize: 11, marginLeft: 'auto', whiteSpace: 'nowrap' } }, `${lines} 行 · ${String(segment.text).length} 字`),
@@ -344,13 +346,13 @@ window.__ModuleLoader__.load({
           ? h('pre', {
               key: 'body',
               style: {
-                ...S.pre, margin: 0, padding: '8px 12px 10px', maxHeight: 320, borderRadius: 0,
-                background: 'transparent',
+                ...S.pre, margin: 0, padding: '4px 10px 10px 12px', maxHeight: 320, borderRadius: 0,
+                background: 'transparent', lineHeight: 1.65,
                 fontFamily: monospace ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : 'inherit',
                 fontSize: monospace ? 12 : 13,
                 color: muted ? COLOR.secondary : COLOR.text,
               },
-            }, segment.text)
+            }, text)
           : null,
       ])
     }
@@ -410,7 +412,7 @@ window.__ModuleLoader__.load({
             font: 'inherit', fontSize: 12, color: COLOR.secondary, background: 'transparent',
             border: `1px dashed ${COLOR.border}`, borderRadius: 8, padding: '3px 10px', cursor: 'pointer',
           },
-        }, `可用工具（${list.length} 个）${open ? '收起' : '展开'}`),
+        }, `可用工具 ${list.length} 个 ${open ? '收起' : '展开'}`),
         open
           ? h('div', {
               key: 'body',
@@ -418,7 +420,7 @@ window.__ModuleLoader__.load({
                 marginTop: 6, padding: '8px 10px', borderRadius: 8, background: COLOR.field,
                 fontSize: 12, color: COLOR.secondary, lineHeight: 1.7, wordBreak: 'break-word',
               },
-            }, [list.join(' / '), '（暂不支持工具调用）'])
+            }, list.join(' / '))
           : null,
       ])
     }
@@ -429,7 +431,7 @@ window.__ModuleLoader__.load({
       const name = item.effortName ?? EFFORT_NAMES[item.effort] ?? item.effort ?? '认真'
       return h('div', {
         style: {
-          display: 'flex', alignItems: 'baseline', gap: 8, margin: '0 0 10px', padding: '7px 11px',
+          display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', margin: '0 0 10px', padding: '6px 11px',
           borderRadius: 8, background: tone.bg, border: `1px solid ${tone.fg}33`, color: tone.fg,
         },
       }, [
@@ -686,10 +688,11 @@ window.__ModuleLoader__.load({
           h('button', {
             key: 'toggle', type: 'button',
             onClick: () => setOpen(current => !current),
-            style: { ...S.buttonGhost, padding: '2px 8px', fontSize: 12 },
+            style: { ...S.buttonGhost, padding: '2px 9px', fontSize: 12, fontWeight: 600 },
           }, `${open === true ? '▾' : '▸'} 调用工具（${tools.length} 个可用）`),
-          h('span', { key: 'h', style: { fontSize: 11, color: COLOR.secondary } }, '填好参数提交，DSH 会真的执行这个工具'),
         ]),
+        open !== true ? null : h('p', { key: 'hint', style: { margin: '6px 0 0', fontSize: 11, color: COLOR.secondary } },
+          '选一个工具，填好参数后提交；DSH 会真的执行它，结果作为下一张问题卡回来。'),
         open !== true ? null : h('div', { key: 'body' }, [
           h('div', { key: 'pick', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } }, [
             h('input', {
@@ -796,7 +799,7 @@ window.__ModuleLoader__.load({
             : null,
           h('span', { key: 'time' }, new Date(item.createdAt).toLocaleTimeString()),
         ]),
-        h(ToolsRow, { key: 'tools', tools: item.tools }),
+        Array.isArray(item.toolSchemas) && item.toolSchemas.length > 0 ? null : h(ToolsRow, { key: 'tools', tools: item.tools }),
         h(PromptView, { key: 'prompt', item }),
         Array.isArray(item.subagentTools) && item.subagentTools.length > 0
           ? h(SubagentPanel, { key: 'subagent', item, busy: sending[item.id] === true, onDispatch })
@@ -804,7 +807,7 @@ window.__ModuleLoader__.load({
         h(ToolPanel, { key: 'tool-calls', item, busy: sending[item.id] === true, onDispatch }),
         h('p', {
           key: 'answer-label',
-          style: { margin: '12px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, color: COLOR.secondary },
+          style: { margin: '14px 0 0', paddingTop: 10, borderTop: `1px solid ${COLOR.border}`, fontSize: 12, fontWeight: 600, color: COLOR.secondary },
         }, '你的回答'),
         h(EffortBanner, { key: 'effort', item }),
         h('textarea', {
@@ -819,9 +822,9 @@ window.__ModuleLoader__.load({
               void onSubmit(item.id)
             }
           },
-          style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '10px 0', fontFamily: 'inherit' },
+          style: { ...S.input, width: '100%', boxSizing: 'border-box', resize: 'vertical', margin: '8px 0 10px', fontFamily: 'inherit', lineHeight: 1.55 },
         }),
-        h('div', { key: 'actions', style: { display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center' } }, [
+        h('div', { key: 'actions', style: { display: 'flex', gap: 8, rowGap: 8, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' } }, [
           h('button', {
             key: 'refuse',
             type: 'button',
@@ -1105,7 +1108,7 @@ window.__ModuleLoader__.load({
           '还没有填写姓名：先到 设置 → dsh_costx0_api 填个名字，模型选择栏里才会出现你的专属模型。'),
         desk.error === '' ? null : h('p', { key: 'err', style: S.error }, desk.error),
         desk.notice === '' ? null : h('p', { key: 'ok', style: S.notice }, desk.notice),
-        h('div', { key: 'list', style: { maxWidth: 880 } }, h(InboxList, {
+        h('div', { key: 'list', style: { maxWidth: 880, margin: '0 auto' } }, h(InboxList, {
           items: mine,
           drafts: desk.drafts,
           sending: desk.sending,
